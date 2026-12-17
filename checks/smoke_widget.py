@@ -12,7 +12,7 @@ from server import Handler, LoopbackHTTPServer, LOOPBACK
 if __name__ == "__main__":
     with LoopbackHTTPServer((LOOPBACK, 0), Handler) as server:
         origin = f"http://{LOOPBACK}:{server.server_port}"
-        widget = DesktopWidget(lambda: {}, origin)
+        widget = DesktopWidget(lambda: {})
         callback_errors = []
         widget.root.report_callback_exception = lambda _kind, error, _trace: callback_errors.append(error)
         server.widget_request = widget.reopen
@@ -33,25 +33,22 @@ if __name__ == "__main__":
             widget.refresh()
             widget.root.update()
             assert widget.root.state() == "normal"
-            assert widget.title["text"] == "Codex · Trabajo"
-            labels = widget.rows["Codex"][2].winfo_children()[0].winfo_children()
-            assert any(label["text"] == "32%"
-                       for label in labels if label.winfo_class() == "Label")
+            assert widget.details["Codex"][0] == "Trabajo"
+            bar, value, reset, _ = widget.rows["Codex"][1][300]
+            assert value["text"] == "32%" and reset["text"].endswith("min")
             widget.state["Codex"]["quota"]["windows"][0]["used"] = 0
             widget.refresh()
             widget.root.update()
-            labels = widget.rows["Codex"][2].winfo_children()[0].winfo_children()
-            assert any(label["text"] == "100%" for label in labels if label.winfo_class() == "Label")
+            assert value["text"] == "100%"
             original = widget.root.winfo_height()
             widget.fold_button.invoke()
             widget.root.update()
             assert widget.root.winfo_height() < original
             widget.fold_button.invoke()
 
-            title = widget.panel.winfo_children()[0].winfo_children()[0]
             x, y = widget.root.winfo_x(), widget.root.winfo_y()
-            title.event_generate("<ButtonPress-1>", rootx=x + 15, rooty=y + 12)
-            title.event_generate("<B1-Motion>", rootx=x + 87, rooty=y - 30)
+            bar.event_generate("<ButtonPress-1>", rootx=x + 15, rooty=y + 12)
+            bar.event_generate("<B1-Motion>", rootx=x + 87, rooty=y - 30)
             widget.root.update()
             assert widget.root.winfo_x() == x + 72
 

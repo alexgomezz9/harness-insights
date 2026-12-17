@@ -576,7 +576,7 @@ if __name__ == "__main__":
         if args.widget:
             try:
                 from desktop_widget import DesktopWidget
-                widget = DesktopWidget(load_widget, url)
+                widget = DesktopWidget(load_widget)
                 server.widget_request = widget.reopen
             except (ImportError, RuntimeError) as error:
                 print(f"Widget: {error}", file=sys.stderr)

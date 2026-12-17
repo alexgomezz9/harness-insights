@@ -1,11 +1,10 @@
 """Small desktop companion. Tk owns the UI, one worker reads the local index."""
 
+import sys
+import sqlite3
 import threading
 import time
-import sys
 import tkinter as tk
-import webbrowser
-import sqlite3
 
 
 BG = "#151c2a"
@@ -31,30 +30,21 @@ def rounded(canvas, x, y, extent_x, extent_y, radius, **options):
     return canvas.create_polygon(points, smooth=True, splinesteps=18, **options)
 
 
-def minutes_label(minutes):
-    if minutes % 1440 == 0:
-        days = minutes // 1440
-        return "1 día" if days == 1 else f"{days} días"
-    if minutes % 60 == 0:
-        return f"{minutes // 60} h"
-    return f"{minutes} min"
-
-
 def reset_label(reset, now):
     if not reset:
-        return "Reinicio sin fecha"
+        return ""
     minutes = (int(reset - now) + 59) // 60
     if reset <= now:
-        return "Esperando lectura"
+        return "Actualizando…"
     hours, minutes = divmod(minutes, 60)
     if hours >= 24:
         days, hours = divmod(hours, 24)
-        return f"En {days}d {hours}h"
-    return f"En {hours}h {minutes:02}m" if hours else f"En {minutes} min"
+        return f"{days}d {hours}h"
+    return f"{hours}h {minutes:02}m" if hours else f"{minutes} min"
 
 
 class DesktopWidget:
-    def __init__(self, read, url):
+    def __init__(self, read):
         self.read = read
         self.reopen = threading.Event()
         self.stop = threading.Event()
@@ -64,6 +54,7 @@ class DesktopWidget:
         self.folded = False
         self.position = None
         self.rows = {}
+        self.details = {}
         try:
             self.root = tk.Tk(className="HarnessInsights")
         except tk.TclError as error:
@@ -83,49 +74,85 @@ class DesktopWidget:
             backdrop = BG
         self.root.configure(bg=backdrop)
         self.root.bind("<Escape>", lambda _event: self.close())
+        self.root.bind("<ButtonPress-1>", self.grab)
+        self.root.bind("<B1-Motion>", self.drag)
         shell = tk.Canvas(self.root, bg=backdrop, borderwidth=0, highlightthickness=0)
         shell.place(relwidth=1, relheight=1)
         shell.bind("<Configure>", self.frame)
         self.panel = tk.Frame(self.root, bg=BG, padx=3, pady=0)
         self.panel.place(x=10, y=8, relwidth=1, width=-20)
-        top = tk.Frame(self.panel, bg=BG)
-        top.pack(fill="x")
-        title = self.title = self.label(top, "Cuota disponible", bold=True)
-        title.pack(side="left", fill="x", expand=True)
-        title.configure(cursor="fleur")
-        title.bind("<ButtonPress-1>", self.grab)
-        title.bind("<B1-Motion>", self.drag)
-        self.button(top, "Cerrar", self.close).pack(side="right")
-        self.fold_button = self.button(top, "Plegar", self.fold)
-        self.fold_button.pack(side="right", padx=(0, 4))
         self.body = tk.Frame(self.panel, bg=BG)
-        self.body.pack(fill="x")
+        self.body.pack(fill="x", side="top")
         for name in ("Codex", "Claude Code"):
-            section = tk.Frame(self.body, bg=BG, pady=6)
-            provider = self.label(section, name, bold=True)
+            section = tk.Frame(self.body, bg=BG)
             if name != "Codex":
-                provider.pack(fill="x")
-            limits = tk.Frame(section, bg=BG)
-            limits.pack(fill="x")
-            detail = self.label(section, "", muted=True)
-            detail.pack(fill="x")
-            self.rows[name] = (section, provider, limits, detail)
-        foot = tk.Frame(self.body, bg=BG)
-        foot.pack(fill="x", side="bottom")
-        self.button(foot, "Abrir panel", lambda: webbrowser.open(url)).pack(side="left")
-        self.note = self.label(foot, "", muted=True)
-        self.note.pack(side="right")
-        self.drawn = {}
+                self.label(section, name).pack(fill="x", pady=(4, 0))
+            meters = {}
+            for minutes, color in ((300, BLUE), (10080, ORANGE)):
+                row = tk.Frame(section, bg=BG, pady=1)
+                row.pack(fill="x")
+                value = tk.Label(row, text="—", bg=BG, fg=color, font=("TkDefaultFont", 14, "bold"),
+                                 anchor="e", width=5, padx=0)
+                value.pack(side="right")
+                center = tk.Frame(row, bg=BG)
+                center.pack(side="left", fill="x", expand=True)
+                bar = tk.Canvas(center, width=1, height=5, bg=BG, highlightthickness=0)
+                bar.pack(fill="x", pady=(2, 0))
+                bar.bind("<Configure>", lambda event, tint=color: self.bar(event.widget, tint))
+                reset = self.label(center, "")
+                reset.pack(fill="x")
+                meters[minutes] = bar, value, reset, color
+            self.rows[name] = section, meters
+        self.foot = tk.Frame(self.panel, bg=BG)
+        self.foot.pack(fill="x", side="bottom")
+        self.note = self.label(self.foot, "")
+        self.note.pack(side="left", fill="x", expand=True)
+        self.icons = {
+            "blank": self.icon(()),
+            "fold": self.icon(((3, 7, 11, 8),)),
+            "expand": self.icon(((3, 7, 11, 8), (7, 3, 8, 11))),
+            "close": self.icon(tuple((n, n, n + 1, n + 1) for n in range(4, 11))
+                               + tuple((14 - n, n, 15 - n, n + 1) for n in range(4, 11))),
+        }
+        self.close_button = self.button(self.foot, "Cerrar", self.close)
+        self.close_button.pack(side="right")
+        self.fold_button = self.button(self.foot, "Plegar", self.fold)
+        self.fold_button.pack(side="right")
+        self.root.bind("<Enter>", self.pointer)
+        self.root.bind("<Leave>", self.pointer)
+        self.root.bind("<FocusIn>", self.pointer)
+        self.root.bind("<FocusOut>", self.pointer)
 
-    def label(self, parent, text, *, bold=False, muted=False):
-        return tk.Label(parent, text=text, bg=BG, fg=MUTED if muted else FG,
-                        font=("TkDefaultFont", 10 if bold else 9, "bold" if bold else "normal"),
+    def label(self, parent, text):
+        return tk.Label(parent, text=text, bg=BG, fg=MUTED, font=("TkDefaultFont", 8),
                         anchor="w", padx=0)
 
+    def icon(self, marks):
+        image = tk.PhotoImage(master=self.root, width=14, height=14)
+        for area in marks:
+            image.put(MUTED, to=area)
+        return image
+
     def button(self, parent, text, action):
-        return tk.Button(parent, text=text, command=action, bg=BG, fg=FG, activebackground=TRACK,
-                         activeforeground=BLUE, highlightcolor=BLUE, padx=5, pady=1,
-                         borderwidth=0, font=("TkDefaultFont", 9))
+        return tk.Button(parent, text=text, image=self.icons["blank"], command=action, bg=BG, fg=FG,
+                         activebackground=TRACK, highlightcolor=BLUE, padx=2, pady=0,
+                         borderwidth=0, takefocus=True)
+
+    def pointer(self, _event):
+        self.root.after_idle(self.footer)
+
+    def footer(self):
+        pointer = self.root.winfo_containing(*self.root.winfo_pointerxy())
+        hover = pointer is not None and pointer.winfo_toplevel() == self.root
+        controls = hover or self.root.focus_get() in (self.fold_button, self.close_button)
+        self.close_button.configure(image=self.icons["close" if controls else "blank"])
+        icon = ("expand" if self.folded else "fold") if controls else "blank"
+        self.fold_button.configure(image=self.icons[icon])
+        account, stamp, compact = self.details.get("Codex", ("", "", ""))
+        detail = account if controls and account else stamp
+        if self.folded and compact:
+            detail = compact
+        self.note.configure(text=detail or ("Sin lectura" if self.read_failed else "Leyendo…"))
 
     def frame(self, event):
         event.widget.delete("all")
@@ -133,16 +160,20 @@ class DesktopWidget:
                 fill=BG, outline=TRACK, width=1)
 
     def grab(self, event):
+        if event.widget in (self.fold_button, self.close_button):
+            return
         self.offset = event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y()
 
     def drag(self, event):
+        if not hasattr(self, "offset") or event.widget in (self.fold_button, self.close_button):
+            return
         self.position = max(0, event.x_root - self.offset[0]), max(0, event.y_root - self.offset[1])
         self.place()
 
     def place(self):
         self.root.update_idletasks()
-        width = 342
-        height = self.panel.winfo_reqheight() + 18
+        width = 214
+        height = self.panel.winfo_reqheight() + 16
         x, y = self.position or (18, max(0, self.root.winfo_screenheight() - height - 76))
         self.root.geometry(f"{width}x{height}+{x}+{y}")
 
@@ -155,64 +186,47 @@ class DesktopWidget:
         if self.folded:
             self.body.pack_forget()
         else:
-            self.body.pack(fill="x")
+            self.body.pack(fill="x", side="top", before=self.foot)
         self.fold_button.configure(text="Expandir" if self.folded else "Plegar")
+        self.footer()
         self.place()
 
     def update_provider(self, name, data, now):
-        section, _, limits, detail = self.rows[name]
+        section, meters = self.rows[name]
         reading = data["quota"]
         if name != "Codex" and not (data["active"] or reading):
             section.pack_forget()
             return
         section.pack(fill="x")
         account = data.get("account")
-        if name == "Codex":
-            compact = " · ".join(f"{minutes_label(item['minutes'])} {100 - item['used']:g}%" for item in
-                                 (reading or {}).get("windows", []) if not item["reset"] or item["reset"] > now)
-            self.title.configure(text="Codex · " + (compact if self.folded and compact else account or "Cuota"))
-        windows = reading.get("windows", []) if reading else []
-        styles = [(item["minutes"], None if item["reset"] and item["reset"] <= now else 100 - item["used"],
-                   reset_label(item["reset"], now)) for item in sorted(windows, key=lambda x: x["minutes"])]
-        if self.drawn.get(name) != styles:
-            for child in limits.winfo_children():
-                child.destroy()
-            for minutes, remaining, reset in styles:
-                row = tk.Frame(limits, bg=BG, pady=3)
-                row.pack(fill="x")
-                period = self.label(row, minutes_label(minutes), bold=True)
-                period.configure(width=6)
-                period.pack(side="left")
-                color = BLUE if minutes <= 300 else ORANGE
-                value = tk.Label(row, text=f"{remaining:g}%" if remaining is not None else "—",
-                                 bg=BG, fg=color, font=("TkDefaultFont", 16, "bold"), anchor="e", width=5, padx=0)
-                value.pack(side="right")
-                center = tk.Frame(row, bg=BG)
-                center.pack(side="left", fill="x", expand=True, padx=8)
-                bar = tk.Canvas(center, width=1, height=6, bg=BG, highlightthickness=0)
-                bar.pack(fill="x", pady=(1, 0))
-                bar.bind("<Configure>", lambda event, value=remaining, tint=color: self.bar(event, value, tint))
-                self.label(center, reset, muted=True).pack(fill="x")
-            self.drawn[name] = styles
-        text = ""
+        windows = {item["minutes"]: item for item in (reading or {}).get("windows", [])}
+        values = []
+        for minutes, (bar, value, reset, color) in meters.items():
+            item = windows.get(minutes)
+            remaining = None
+            if item and (not item["reset"] or item["reset"] > now):
+                remaining = 100 - item["used"]
+            text = f"{remaining:g}%" if remaining is not None else "—"
+            values.append(text)
+            value.configure(text=text)
+            reset.configure(text=reset_label(item["reset"], now) if item else "")
+            if getattr(bar, "remaining", None) != remaining:
+                bar.remaining = remaining
+                self.bar(bar, color)
+        stamp = "Sin lectura" if account else "Verificando cuenta…"
         if reading:
             when = time.localtime(reading["observed"])
             same_day = when[:3] == time.localtime(now)[:3]
             stamp = time.strftime("%H:%M" if same_day else "%d/%m %H:%M", when)
-            text = f"Disponible · Lectura {stamp}"
-        if not reading:
-            if name == "Codex":
-                text = "Esperando lectura de esta cuenta" if account else "Verificando cuenta de Codex…"
-            else:
-                text = "Cuota disponible con status line"
-        detail.configure(text=text)
+        self.details[name] = account or "", stamp, "  ·  ".join(values)
 
-    def bar(self, event, remaining, color):
-        canvas = event.widget
+    def bar(self, canvas, color):
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        remaining = getattr(canvas, "remaining", None)
         canvas.delete("all")
-        rounded(canvas, 0, 0, event.width, event.height, 3, fill=TRACK)
+        rounded(canvas, 0, 0, width, height, 3, fill=TRACK)
         if remaining:
-            rounded(canvas, 0, 0, event.width * remaining / 100, event.height, 3, fill=color)
+            rounded(canvas, 0, 0, width * remaining / 100, height, 3, fill=color)
 
     def refresh(self):
         if self.reopen.is_set():
@@ -223,7 +237,7 @@ class DesktopWidget:
         now = time.time()
         for name, data in self.state.items():
             self.update_provider(name, data, now)
-        self.note.configure(text="Leyendo…" if not self.state else "Lectura interrumpida" if self.read_failed else "")
+        self.footer()
         if self.mode == "manual":
             self.place()
             if self.root.state() == "withdrawn":
