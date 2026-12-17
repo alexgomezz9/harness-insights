@@ -28,6 +28,8 @@ python3 -B server.py
 
 Open [Harness Insights](http://127.0.0.1:18741/). Use **Sesiones** to find a recent task and **Agentes** to replay it. Press Ctrl+C in the terminal to stop the server. On Windows, `Open-HarnessInsights.ps1` is an optional launcher for a browser app window and requires `python.exe` on PATH.
 
+If port 18741 is occupied, append `--port 18742` to the Python command and open the URL printed in your terminal.
+
 | View | What you can do |
 |---|---|
 | **Resumen** | Spot changes in activity, token use, follow-ups, and failures. |

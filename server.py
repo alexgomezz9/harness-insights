@@ -1,5 +1,6 @@
 """Harness Insights. Local dashboard for Python 3.11+."""
 
+import argparse
 from contextlib import closing
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+from socketserver import TCPServer
 import sqlite3
 import sys
 import threading
@@ -17,8 +19,7 @@ from metrics import parse, key, label
 
 ROOT = Path(__file__).resolve().parent
 PORT = 18741
-HOST = f"127.0.0.1:{PORT}"
-ORIGIN = "http://" + HOST
+LOOPBACK = "127.0.0.1"
 LOCK = threading.Lock()
 USER_ROOT = Path.home()
 
@@ -429,6 +430,13 @@ def snapshot(home=USER_ROOT, path=DB, review=None):
         return data
 
 
+class LoopbackHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # A local-only listener does not need HTTPServer's reverse DNS lookup.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -448,13 +456,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def serve(self, post=False):
+        host = f"{LOOPBACK}:{self.server.server_port}"
+        origin = "http://" + host
         open_dashboard = (
             not post and self.path == "/" and self.headers.get("Sec-Fetch-Mode") == "navigate"
             and self.headers.get("Sec-Fetch-Dest") == "document"
         )
         if (
-            self.headers.get("Host") != HOST
-            or self.headers.get("Origin", ORIGIN) != ORIGIN
+            self.headers.get("Host") != host
+            or self.headers.get("Origin", origin) != origin
             or (not open_dashboard and self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"))
         ):
             return self.send_error(403)
@@ -476,7 +486,7 @@ class Handler(BaseHTTPRequestHandler):
             review = None
             if post:
                 if (
-                    self.headers.get("Origin") != ORIGIN
+                    self.headers.get("Origin") != origin
                     or self.headers.get_content_type() != "application/json"
                 ):
                     return self.send_error(403)
@@ -507,6 +517,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
-        print(f"Harness Insights · {ORIGIN}/", flush=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=PORT,
+                        metavar="PORT", help=f"loopback port (default {PORT}, 0 chooses a free port)")
+    args = parser.parse_args()
+    if not 0 <= args.port <= 65535:
+        parser.error("--port must be between 0 and 65535")
+    with LoopbackHTTPServer((LOOPBACK, args.port), Handler) as server:
+        print(f"http://{LOOPBACK}:{server.server_port}/", flush=True)
         server.serve_forever()
