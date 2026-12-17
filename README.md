@@ -54,24 +54,26 @@ If port 18741 is occupied, append `--port 18742` to the Python command and open 
 | **Arquitectura · Capacidades** | Explore your local setup and see where skills and tools left evidence of use. |
 | **Consumo · Evaluación** | Compare token use, review totals, and compare accepted outcomes across a setup change. |
 
+## Inside the harness
+
+**Architecture** shows how instructions and evaluations, skills, MCP servers, tools and models fit together in your local setup. The highlighted model has the most tokens in the selected sessions.
+
+![Harness architecture with layers for instructions, capabilities and execution](docs/images/architecture.png)
+
+**Skill evidence** shows how many sessions referenced, loaded or executed each skill. **Aporte validado** counts accepted sessions where a reviewer credited that skill.
+
+![Skill metrics ranked by validated contribution, with executions, reads and references](docs/images/capabilities.png)
+
 <details>
-<summary>Explore all seven dashboard views</summary>
+<summary>Explore the other dashboard views</summary>
 
 | Overview | Sessions |
 |---|---|
 | ![Daily activity and token usage](docs/images/overview.png) | ![Session list with models and reviews](docs/images/sessions.png) |
 
-| Agent map | Architecture |
+| Usage | Evaluation |
 |---|---|
-| ![Agent graph with peer messages](docs/images/agents.png) | ![Map of local harness components](docs/images/architecture.png) |
-
-| Capabilities | Usage |
-|---|---|
-| ![Capabilities with observed evidence](docs/images/capabilities.png) | ![Observed token use by provider and model](docs/images/usage.png) |
-
-| Evaluation |
-|---|
-| ![Acceptance and activity before and after a comparison date](docs/images/evaluation.png) |
+| ![Observed token use by provider and model](docs/images/usage.png) | ![Acceptance and activity before and after a comparison date](docs/images/evaluation.png) |
 
 </details>
 

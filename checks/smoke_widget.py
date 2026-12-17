@@ -41,22 +41,26 @@ if __name__ == "__main__":
             assert [bar.type(item) for item in bar.find_all()].count("oval") == 4
             week_bar, week_value, week_reset, _ = widget.rows["Codex"][1][10080]
             assert week_value["text"] == "33%"
-            assert bar.winfo_rootx() == week_bar.winfo_rootx() == reset.winfo_rootx() == week_reset.winfo_rootx()
+            assert bar.winfo_rootx() == week_bar.winfo_rootx()
+            assert reset.winfo_rootx() == week_reset.winfo_rootx()
+            assert reset.winfo_rootx() < bar.winfo_rootx()
             assert bar.winfo_width() == week_bar.winfo_width()
-            for gauge, percent in ((bar, value), (week_bar, week_value)):
+            for gauge, percent, countdown in ((bar, value, reset), (week_bar, week_value, week_reset)):
                 mid_bar = gauge.winfo_rooty() + gauge.winfo_height() / 2
                 mid_text = percent.winfo_rooty() + percent.winfo_height() / 2
                 assert abs(mid_bar - mid_text) <= 1
+                assert abs(mid_bar - (countdown.winfo_rooty() + countdown.winfo_height() / 2)) <= 1
             previous = widget.root.winfo_containing
             widget.root.winfo_containing = lambda *_: widget.root
-            widget.footer()
+            widget.update_header()
             widget.root.update_idletasks()
             assert widget.note["text"].endswith("…")
             for button in (widget.fold_button, widget.close_button):
                 assert button.winfo_ismapped()
                 assert button.winfo_width() == button.winfo_reqwidth()
+                assert button.winfo_rooty() < bar.winfo_rooty()
             widget.root.winfo_containing = lambda *_: None
-            widget.footer()
+            widget.update_header()
             assert widget.fold_button["image"] == str(widget.icons["fold"])
             assert widget.close_button["image"] == str(widget.icons["close"])
             widget.root.winfo_containing = previous

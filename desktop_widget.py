@@ -107,21 +107,23 @@ class DesktopWidget:
             for minutes, color in ((300, BLUE), (10080, ORANGE)):
                 row = tk.Frame(section, bg=BG, pady=1)
                 row.pack(fill="x")
-                row.columnconfigure(0, weight=1)
+                row.columnconfigure(1, weight=1)
                 value = tk.Label(row, text="—", bg=BG, fg=color, font=("TkDefaultFont", 10, "bold"),
                                  anchor="e", width=4, padx=0)
-                value.grid(row=0, column=1, sticky="e", padx=(8, 0))
+                value.grid(row=0, column=2, sticky="e", padx=(7, 0))
                 bar = tk.Canvas(row, width=1, height=8, bg=BG, highlightthickness=0)
-                bar.grid(row=0, column=0, sticky="ew")
+                bar.grid(row=0, column=1, sticky="ew")
                 bar.bind("<Configure>", lambda event, tint=color: self.bar(event.widget, tint))
                 reset = self.label(row, "")
-                reset.grid(row=1, column=0, sticky="w")
+                reset.configure(width=7)
+                reset.grid(row=0, column=0, sticky="w", padx=(0, 4))
                 meters[minutes] = bar, value, reset, color
             self.rows[name] = section, meters
-        self.foot = tk.Frame(self.panel, bg=BG)
-        self.foot.pack(fill="x", side="bottom")
-        self.foot.columnconfigure(0, weight=1)
-        self.note = self.label(self.foot, "")
+        self.header = tk.Frame(self.panel, bg=BG)
+        self.header.pack(fill="x", side="top", before=self.body)
+        self.header.columnconfigure(0, weight=1)
+        self.note = self.label(self.header, "")
+        self.note.configure(font=("TkDefaultFont", 7))
         self.note_font = tkfont.Font(self.root, self.note.cget("font"))
         self.note.configure(takefocus=True)
         self.note.bind("<Return>", lambda _event: self.fold())
@@ -132,9 +134,9 @@ class DesktopWidget:
             "close": self.icon(tuple((n, n, n + 1, n + 1) for n in range(4, 11))
                                + tuple((14 - n, n, 15 - n, n + 1) for n in range(4, 11))),
         }
-        self.fold_button = self.button(self.foot, "Plegar", self.fold, "fold")
+        self.fold_button = self.button(self.header, "Plegar", self.fold, "fold")
         self.fold_button.grid(row=0, column=1)
-        self.close_button = self.button(self.foot, "Cerrar", self.close, "close")
+        self.close_button = self.button(self.header, "Cerrar", self.close, "close")
         self.close_button.grid(row=0, column=2)
         self.root.bind("<Enter>", self.pointer)
         self.root.bind("<Leave>", self.pointer)
@@ -157,17 +159,17 @@ class DesktopWidget:
                          borderwidth=0, takefocus=True)
 
     def pointer(self, _event):
-        self.root.after_idle(self.footer)
+        self.root.after_idle(self.update_header)
 
-    def footer(self):
+    def update_header(self):
         pointer = self.root.winfo_containing(*self.root.winfo_pointerxy())
         hover = pointer is not None and pointer.winfo_toplevel() == self.root
         account, stamp, compact = self.details.get("Codex", ("", "", ""))
         detail = account if hover and account else stamp
         if self.folded and compact:
             detail = compact
-        elif self.foot.winfo_width() > 1:
-            space = self.foot.winfo_width() - self.control_width()
+        elif self.header.winfo_width() > 1:
+            space = self.header.winfo_width() - self.control_width()
             if self.note_font.measure(detail) > space:
                 while detail and self.note_font.measure(detail + "…") > space:
                     detail = detail[:-1]
@@ -195,9 +197,9 @@ class DesktopWidget:
 
     def place(self):
         self.root.update_idletasks()
-        width = max(115, self.foot.winfo_reqwidth() + 28) if self.folded else 192
+        width = max(115, self.header.winfo_reqwidth() + 28) if self.folded else 192
         height = self.panel.winfo_reqheight() + 18
-        x, y = self.position or (18, max(0, self.root.winfo_screenheight() - height - 76))
+        x, y = self.position or (18, max(0, self.root.winfo_screenheight() - height - 116))
         self.root.geometry(f"{width}x{height}+{x}+{y}")
 
     def close(self):
@@ -209,10 +211,10 @@ class DesktopWidget:
         if self.folded:
             self.body.pack_forget()
         else:
-            self.body.pack(fill="x", side="top", before=self.foot)
+            self.body.pack(fill="x", side="top", after=self.header)
         self.fold_button.configure(text="Expandir" if self.folded else "Plegar",
                                    image=self.icons["expand" if self.folded else "fold"])
-        self.footer()
+        self.update_header()
         self.place()
 
     def update_provider(self, name, data, now):
@@ -261,7 +263,7 @@ class DesktopWidget:
         now = time.time()
         for name, data in self.state.items():
             self.update_provider(name, data, now)
-        self.footer()
+        self.update_header()
         if self.mode == "manual":
             self.place()
             if self.root.state() == "withdrawn":
