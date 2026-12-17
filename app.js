@@ -124,8 +124,10 @@ $("#theme").onclick = () =>
 $("#export").innerHTML = icon("download") + " Exportar CSV";
 $("#reload").innerHTML = icon("refresh-cw");
 const widgetButton = $("#widget");
+const widgetStatus = $("#widget-status");
 widgetButton.innerHTML = icon("activity") + " Abrir flotante";
 widgetButton.onclick = async () => {
+  widgetStatus.textContent = "";
   try {
     const response = await fetch("/widget", {
       method: "POST",
@@ -134,7 +136,7 @@ widgetButton.onclick = async () => {
     });
     if (!response.ok) throw Error();
   } catch {
-    $("#sync").textContent = "No se pudo abrir el flotante. Comprueba el lanzador de escritorio.";
+    widgetStatus.textContent = "Abre Harness Insights desde el lanzador de escritorio para activar el flotante.";
   }
 };
 $("#toggle").innerHTML = icon("sliders-horizontal") + " Filtros";
@@ -1102,7 +1104,6 @@ async function refresh(review, automatic = false) {
     if (tab === 5) remember();
     next.rows.sort((a, b) => b.start - a.start);
     data = next;
-    widgetButton.hidden = !data.widget;
     for (const k of filterKeys) {
       const el = $("#" + k),
         value = el.value;

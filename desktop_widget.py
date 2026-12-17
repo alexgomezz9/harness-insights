@@ -6,6 +6,7 @@ import sqlite3
 import threading
 import time
 import tkinter as tk
+from tkinter import font as tkfont
 
 
 BG = "#151c2a"
@@ -106,35 +107,35 @@ class DesktopWidget:
             for minutes, color in ((300, BLUE), (10080, ORANGE)):
                 row = tk.Frame(section, bg=BG, pady=1)
                 row.pack(fill="x")
+                row.columnconfigure(0, weight=1)
                 value = tk.Label(row, text="—", bg=BG, fg=color, font=("TkDefaultFont", 10, "bold"),
                                  anchor="e", width=4, padx=0)
-                value.pack(side="right")
-                center = tk.Frame(row, bg=BG)
-                center.pack(side="left", fill="x", expand=True)
-                bar = tk.Canvas(center, width=1, height=8, bg=BG, highlightthickness=0)
-                bar.pack(fill="x", pady=(2, 0))
+                value.grid(row=0, column=1, sticky="e", padx=(8, 0))
+                bar = tk.Canvas(row, width=1, height=8, bg=BG, highlightthickness=0)
+                bar.grid(row=0, column=0, sticky="ew")
                 bar.bind("<Configure>", lambda event, tint=color: self.bar(event.widget, tint))
-                reset = self.label(center, "")
-                reset.pack(fill="x")
+                reset = self.label(row, "")
+                reset.grid(row=1, column=0, sticky="w")
                 meters[minutes] = bar, value, reset, color
             self.rows[name] = section, meters
         self.foot = tk.Frame(self.panel, bg=BG)
         self.foot.pack(fill="x", side="bottom")
+        self.foot.columnconfigure(0, weight=1)
         self.note = self.label(self.foot, "")
+        self.note_font = tkfont.Font(self.root, self.note.cget("font"))
         self.note.configure(takefocus=True)
         self.note.bind("<Return>", lambda _event: self.fold())
-        self.note.pack(side="left", fill="x", expand=True)
+        self.note.grid(row=0, column=0, sticky="ew", padx=(0, 5))
         self.icons = {
-            "blank": self.icon(()),
             "fold": self.icon(((3, 7, 11, 8),)),
             "expand": self.icon(((3, 7, 11, 8), (7, 3, 8, 11))),
             "close": self.icon(tuple((n, n, n + 1, n + 1) for n in range(4, 11))
                                + tuple((14 - n, n, 15 - n, n + 1) for n in range(4, 11))),
         }
-        self.close_button = self.button(self.foot, "Cerrar", self.close)
-        self.close_button.pack(side="right")
-        self.fold_button = self.button(self.foot, "Plegar", self.fold)
-        self.fold_button.pack(side="right")
+        self.fold_button = self.button(self.foot, "Plegar", self.fold, "fold")
+        self.fold_button.grid(row=0, column=1)
+        self.close_button = self.button(self.foot, "Cerrar", self.close, "close")
+        self.close_button.grid(row=0, column=2)
         self.root.bind("<Enter>", self.pointer)
         self.root.bind("<Leave>", self.pointer)
         self.root.bind("<FocusIn>", self.pointer)
@@ -150,8 +151,8 @@ class DesktopWidget:
             image.put(MUTED, to=area)
         return image
 
-    def button(self, parent, text, action):
-        return tk.Button(parent, text=text, image=self.icons["blank"], command=action, bg=BG, fg=FG,
+    def button(self, parent, text, action, icon):
+        return tk.Button(parent, text=text, image=self.icons[icon], command=action, bg=BG, fg=FG,
                          activebackground=TRACK, highlightcolor=BLUE, padx=2, pady=0,
                          borderwidth=0, takefocus=True)
 
@@ -161,21 +162,20 @@ class DesktopWidget:
     def footer(self):
         pointer = self.root.winfo_containing(*self.root.winfo_pointerxy())
         hover = pointer is not None and pointer.winfo_toplevel() == self.root
-        controls = hover or self.root.focus_get() in (self.fold_button, self.close_button, self.note)
-        for button in (self.close_button, self.fold_button):
-            if controls or not self.folded:
-                if not button.winfo_manager():
-                    button.pack(side="right")
-            elif button.winfo_manager():
-                button.pack_forget()
-        self.close_button.configure(image=self.icons["close" if controls else "blank"])
-        icon = ("expand" if self.folded else "fold") if controls else "blank"
-        self.fold_button.configure(image=self.icons[icon])
         account, stamp, compact = self.details.get("Codex", ("", "", ""))
-        detail = account if controls and account else stamp
+        detail = account if hover and account else stamp
         if self.folded and compact:
             detail = compact
+        elif self.foot.winfo_width() > 1:
+            space = self.foot.winfo_width() - self.control_width()
+            if self.note_font.measure(detail) > space:
+                while detail and self.note_font.measure(detail + "…") > space:
+                    detail = detail[:-1]
+                detail = detail + "…" if detail else ""
         self.note.configure(text=detail or ("Sin lectura" if self.read_failed else "Leyendo…"))
+
+    def control_width(self):
+        return sum(button.winfo_reqwidth() for button in (self.fold_button, self.close_button)) + 5
 
     def frame(self, event):
         event.widget.delete("all")
@@ -195,7 +195,7 @@ class DesktopWidget:
 
     def place(self):
         self.root.update_idletasks()
-        width = max(115, self.foot.winfo_reqwidth() + 22) if self.folded else 192
+        width = max(115, self.foot.winfo_reqwidth() + 28) if self.folded else 192
         height = self.panel.winfo_reqheight() + 18
         x, y = self.position or (18, max(0, self.root.winfo_screenheight() - height - 76))
         self.root.geometry(f"{width}x{height}+{x}+{y}")
@@ -210,7 +210,8 @@ class DesktopWidget:
             self.body.pack_forget()
         else:
             self.body.pack(fill="x", side="top", before=self.foot)
-        self.fold_button.configure(text="Expandir" if self.folded else "Plegar")
+        self.fold_button.configure(text="Expandir" if self.folded else "Plegar",
+                                   image=self.icons["expand" if self.folded else "fold"])
         self.footer()
         self.place()
 

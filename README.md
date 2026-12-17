@@ -77,7 +77,7 @@ If port 18741 is occupied, append `--port 18742` to the Python command and open 
 
 ## Desktop quota widget
 
-The portable launcher opens the widget near the bottom left. Drag a bar to move it. Hover to reveal the active account and the fold and close controls. **Abrir flotante** at the bottom left of the dashboard brings it back. If you run from source, add `--widget` to the launch command.
+The portable launcher opens the widget near the bottom left. Drag a bar to move it. Hover to reveal the active account. The fold and close controls stay visible. **Abrir flotante** at the bottom left of the dashboard brings it back. If you run from source, add `--widget` to the launch command.
 
 The blue bar shows the remaining 5-hour quota and the orange bar shows the remaining 7-day quota. Each bar includes a reset countdown. Codex readings are matched to the signed-in user and workspace. Claude Code uses an optional status-line connection. [Setup and freshness details](docs/quota.md)
 

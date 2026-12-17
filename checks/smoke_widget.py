@@ -23,20 +23,43 @@ if __name__ == "__main__":
             widget.refresh()
             widget.root.update()
             assert widget.root.state() == "normal"
+            account = "Área de trabajo de una cuenta con un nombre largo"
             widget.state = {"Codex": {
-                "account": "Trabajo",
+                "account": account,
                 "active": 2, "tokens": 408000,
                 "quota": {"observed": time.time(), "windows": [
                     {"minutes": 300, "used": 68, "reset": int(time.time()) + 900},
+                    {"minutes": 10080, "used": 67, "reset": int(time.time()) + 250000},
                 ]},
             }}
             widget.refresh()
             widget.root.update()
             assert widget.root.state() == "normal"
-            assert widget.details["Codex"][0] == "Trabajo"
+            assert widget.details["Codex"][0] == account
             bar, value, reset, _ = widget.rows["Codex"][1][300]
             assert value["text"] == "32%" and reset["text"].endswith("min")
             assert [bar.type(item) for item in bar.find_all()].count("oval") == 4
+            week_bar, week_value, week_reset, _ = widget.rows["Codex"][1][10080]
+            assert week_value["text"] == "33%"
+            assert bar.winfo_rootx() == week_bar.winfo_rootx() == reset.winfo_rootx() == week_reset.winfo_rootx()
+            assert bar.winfo_width() == week_bar.winfo_width()
+            for gauge, percent in ((bar, value), (week_bar, week_value)):
+                mid_bar = gauge.winfo_rooty() + gauge.winfo_height() / 2
+                mid_text = percent.winfo_rooty() + percent.winfo_height() / 2
+                assert abs(mid_bar - mid_text) <= 1
+            previous = widget.root.winfo_containing
+            widget.root.winfo_containing = lambda *_: widget.root
+            widget.footer()
+            widget.root.update_idletasks()
+            assert widget.note["text"].endswith("…")
+            for button in (widget.fold_button, widget.close_button):
+                assert button.winfo_ismapped()
+                assert button.winfo_width() == button.winfo_reqwidth()
+            widget.root.winfo_containing = lambda *_: None
+            widget.footer()
+            assert widget.fold_button["image"] == str(widget.icons["fold"])
+            assert widget.close_button["image"] == str(widget.icons["close"])
+            widget.root.winfo_containing = previous
             widget.state["Codex"]["quota"]["windows"][0]["used"] = 0
             widget.refresh()
             widget.root.update()
@@ -45,7 +68,8 @@ if __name__ == "__main__":
             widget.fold_button.invoke()
             widget.root.update()
             assert widget.root.winfo_height() < original
-            assert widget.note["text"] == "5h 100%  ·  7d —"
+            assert widget.note["text"] == "5h 100%  ·  7d 33%"
+            assert widget.fold_button["image"] == str(widget.icons["expand"])
             assert widget.root.winfo_width() < 192
             widget.fold_button.invoke()
 
