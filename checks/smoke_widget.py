@@ -36,6 +36,7 @@ if __name__ == "__main__":
             assert widget.details["Codex"][0] == "Trabajo"
             bar, value, reset, _ = widget.rows["Codex"][1][300]
             assert value["text"] == "32%" and reset["text"].endswith("min")
+            assert [bar.type(item) for item in bar.find_all()].count("oval") == 4
             widget.state["Codex"]["quota"]["windows"][0]["used"] = 0
             widget.refresh()
             widget.root.update()
@@ -44,6 +45,8 @@ if __name__ == "__main__":
             widget.fold_button.invoke()
             widget.root.update()
             assert widget.root.winfo_height() < original
+            assert widget.note["text"] == "5h 100%  ·  7d —"
+            assert widget.root.winfo_width() < 192
             widget.fold_button.invoke()
 
             x, y = widget.root.winfo_x(), widget.root.winfo_y()

@@ -15,7 +15,7 @@ if __name__ == "__main__":
     command = sys.argv[1:] or [sys.executable, "-B", "server.py"]
     command += ["--port", "0", "--no-browser", "--widget" if bundled else "--no-widget"]
     with subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, text=True) as dashboard:
-        deadline = Timer(10, dashboard.terminate)
+        deadline = Timer(12, dashboard.kill)
         deadline.start()
         try:
             url = dashboard.stdout.readline().strip()
@@ -43,4 +43,4 @@ if __name__ == "__main__":
                         raise RuntimeError("The bundled native widget did not accept the reopen request")
         finally:
             deadline.cancel()
-            dashboard.terminate()
+            dashboard.kill()

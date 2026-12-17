@@ -52,8 +52,11 @@ def build(output):
             executable = bundle / (NAME + ".exe")
         for doc in ("README.md", "RESEARCH.md"):
             shutil.copyfile(ROOT / doc, bundle / doc)
-        subprocess.run([sys.executable, "-B", "checks/smoke.py", str(executable)], cwd=ROOT, check=True)
+        print(f"Checking packaged launcher: {target}", flush=True)
+        subprocess.run([sys.executable, "-B", "checks/smoke.py", str(executable)],
+                       cwd=ROOT, check=True, timeout=25)
 
+        print(f"Creating release archive: {target}", flush=True)
         output.mkdir(parents=True, exist_ok=True)
         name = f"HarnessInsights-{target}"
         if mac:

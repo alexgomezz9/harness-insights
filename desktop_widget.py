@@ -1,5 +1,6 @@
 """Small desktop companion. Tk owns the UI, one worker reads the local index."""
 
+import platform
 import sys
 import sqlite3
 import threading
@@ -28,6 +29,18 @@ def rounded(canvas, x, y, extent_x, extent_y, radius, **options):
         x, y + radius, x, y + radius, x, y, x + radius, y,
     ]
     return canvas.create_polygon(points, smooth=True, splinesteps=18, **options)
+
+
+def capsule(canvas, width, height, color):
+    if width <= 0 or height <= 0:
+        return
+    if width <= height:
+        canvas.create_oval(0, 0, width, height, fill=color, outline="")
+        return
+    radius = height / 2
+    canvas.create_rectangle(radius, 0, width - radius, height, fill=color, outline="")
+    canvas.create_oval(0, 0, height, height, fill=color, outline="")
+    canvas.create_oval(width - height, 0, width, height, fill=color, outline="")
 
 
 def reset_label(reset, now):
@@ -67,9 +80,11 @@ class DesktopWidget:
         try:
             if sys.platform == "win32":
                 self.root.attributes("-transparentcolor", backdrop)
-            elif sys.platform == "darwin":
+            elif sys.platform == "darwin" and platform.machine() == "arm64":
                 self.root.attributes("-transparent", True)
                 backdrop = "systemTransparent"
+            else:
+                backdrop = BG
         except tk.TclError:
             backdrop = BG
         self.root.configure(bg=backdrop)
@@ -80,7 +95,7 @@ class DesktopWidget:
         shell.place(relwidth=1, relheight=1)
         shell.bind("<Configure>", self.frame)
         self.panel = tk.Frame(self.root, bg=BG, padx=3, pady=0)
-        self.panel.place(x=10, y=8, relwidth=1, width=-20)
+        self.panel.place(x=11, y=9, relwidth=1, width=-22)
         self.body = tk.Frame(self.panel, bg=BG)
         self.body.pack(fill="x", side="top")
         for name in ("Codex", "Claude Code"):
@@ -91,12 +106,12 @@ class DesktopWidget:
             for minutes, color in ((300, BLUE), (10080, ORANGE)):
                 row = tk.Frame(section, bg=BG, pady=1)
                 row.pack(fill="x")
-                value = tk.Label(row, text="—", bg=BG, fg=color, font=("TkDefaultFont", 14, "bold"),
-                                 anchor="e", width=5, padx=0)
+                value = tk.Label(row, text="—", bg=BG, fg=color, font=("TkDefaultFont", 10, "bold"),
+                                 anchor="e", width=4, padx=0)
                 value.pack(side="right")
                 center = tk.Frame(row, bg=BG)
                 center.pack(side="left", fill="x", expand=True)
-                bar = tk.Canvas(center, width=1, height=5, bg=BG, highlightthickness=0)
+                bar = tk.Canvas(center, width=1, height=8, bg=BG, highlightthickness=0)
                 bar.pack(fill="x", pady=(2, 0))
                 bar.bind("<Configure>", lambda event, tint=color: self.bar(event.widget, tint))
                 reset = self.label(center, "")
@@ -106,6 +121,8 @@ class DesktopWidget:
         self.foot = tk.Frame(self.panel, bg=BG)
         self.foot.pack(fill="x", side="bottom")
         self.note = self.label(self.foot, "")
+        self.note.configure(takefocus=True)
+        self.note.bind("<Return>", lambda _event: self.fold())
         self.note.pack(side="left", fill="x", expand=True)
         self.icons = {
             "blank": self.icon(()),
@@ -144,7 +161,13 @@ class DesktopWidget:
     def footer(self):
         pointer = self.root.winfo_containing(*self.root.winfo_pointerxy())
         hover = pointer is not None and pointer.winfo_toplevel() == self.root
-        controls = hover or self.root.focus_get() in (self.fold_button, self.close_button)
+        controls = hover or self.root.focus_get() in (self.fold_button, self.close_button, self.note)
+        for button in (self.close_button, self.fold_button):
+            if controls or not self.folded:
+                if not button.winfo_manager():
+                    button.pack(side="right")
+            elif button.winfo_manager():
+                button.pack_forget()
         self.close_button.configure(image=self.icons["close" if controls else "blank"])
         icon = ("expand" if self.folded else "fold") if controls else "blank"
         self.fold_button.configure(image=self.icons[icon])
@@ -156,7 +179,7 @@ class DesktopWidget:
 
     def frame(self, event):
         event.widget.delete("all")
-        rounded(event.widget, 1, 1, event.width - 2, event.height - 2, 17,
+        rounded(event.widget, 1, 1, event.width - 2, event.height - 2, 22,
                 fill=BG, outline=TRACK, width=1)
 
     def grab(self, event):
@@ -172,8 +195,8 @@ class DesktopWidget:
 
     def place(self):
         self.root.update_idletasks()
-        width = 214
-        height = self.panel.winfo_reqheight() + 16
+        width = max(115, self.foot.winfo_reqwidth() + 22) if self.folded else 192
+        height = self.panel.winfo_reqheight() + 18
         x, y = self.position or (18, max(0, self.root.winfo_screenheight() - height - 76))
         self.root.geometry(f"{width}x{height}+{x}+{y}")
 
@@ -218,15 +241,15 @@ class DesktopWidget:
             when = time.localtime(reading["observed"])
             same_day = when[:3] == time.localtime(now)[:3]
             stamp = time.strftime("%H:%M" if same_day else "%d/%m %H:%M", when)
-        self.details[name] = account or "", stamp, "  ·  ".join(values)
+        self.details[name] = account or "", stamp, f"5h {values[0]}  ·  7d {values[1]}"
 
     def bar(self, canvas, color):
         width, height = canvas.winfo_width(), canvas.winfo_height()
         remaining = getattr(canvas, "remaining", None)
         canvas.delete("all")
-        rounded(canvas, 0, 0, width, height, 3, fill=TRACK)
+        capsule(canvas, width, height, TRACK)
         if remaining:
-            rounded(canvas, 0, 0, width * remaining / 100, height, 3, fill=color)
+            capsule(canvas, width * remaining / 100, height, color)
 
     def refresh(self):
         if self.reopen.is_set():
