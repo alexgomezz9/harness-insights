@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Harness Insights</title>
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/monitor.css" />
+    <link rel="icon" href="/insights.ico" />
+  </head>
+  <body>
+    <header>
+      <div class="top">
+        <div class="brand">
+          <svg viewBox="0 0 42 42" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M3 11 19 2l8 5-16 9v9l-8 5zm12 8L39 5v10L15 29zm0 15 16-9v-5l8-5v15l-16 10z"
+            /></svg
+          >Harness<span>Insights</span>
+        </div>
+        <nav aria-label="Secciones"></nav>
+        <div class="utility">
+          <button
+            id="theme"
+            title="Cambiar tema"
+            aria-label="Cambiar tema"
+          ></button
+          ><button
+            id="reload"
+            title="Actualizar datos"
+            aria-label="Actualizar datos"
+          ></button>
+        </div>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="title">
+        <div>
+          <h1>Resumen</h1>
+          <p id="sync" role="status">Leyendo los registros locales…</p>
+        </div>
+        <div class="actions">
+          <button id="toggle" aria-expanded="false"></button
+          ><button id="export" disabled></button>
+        </div>
+      </div>
+
+      <form id="filters">
+        <label>Desde<input id="from" type="date" /></label
+        ><label>Hasta<input id="to" type="date" /></label>
+        <label>Proyecto<select id="project"></select></label
+        ><label>Agente<select id="agent"></select></label>
+        <label>Modelo<select id="model"></select></label
+        ><label>Tarea estimada<select id="kind"></select></label>
+        <button type="reset">Limpiar</button>
+      </form>
+      <div id="page" aria-live="polite">
+        <article>Preparando el índice local…</article>
+      </div>
+      <footer>
+        Harness Insights · Datos locales de Windows <span id="coverage"></span>
+      </footer>
+    </main>
+    <dialog>
+      <button id="close" aria-label="Cerrar detalle">×</button>
+      <div id="detail"></div>
+    </dialog>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

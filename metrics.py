@@ -1,0 +1,618 @@
+"""Privacy boundary. Emit numbers, short component names and opaque session keys only."""
+
+from collections import Counter, defaultdict
+from datetime import datetime
+import hashlib
+import json
+from pathlib import Path
+import re
+from vendor.audit import (
+    utc,
+    role_for,
+    usage,
+    difference,
+    recorded_commands,
+    known_shell_outcomes,
+    decoded_wrapper_lines,
+    text_parts,
+)
+
+# Adapted from harness-review session-audit (MIT), with Spanish correction cues.
+CORRECTION = re.compile(
+    r"that'?s (not|wrong)|not what i|why did you|you didn'?t|doesn'?t work|"
+    r"still (broken|failing)|please stop|revert|undo|no funciona|sigue (igual|fallando)|"
+    r"no (te )?he pedido|no era|te falta|otra vez|corr[ií]ge|revierte|lo has roto|no a ver",
+    re.I,
+)
+CHECK = re.compile(
+    r"\b(pytest|unittest|vitest|jest|playwright test|npm(?:\.cmd)? (?:run )?test|pnpm test|go test|cargo test|make check|test_cases\.py|check\.py)\b",
+    re.I,
+)
+SKILL = re.compile(r"[/\\]skills[/\\]([a-z0-9._-]+)[/\\](SKILL\.md|scripts[/\\])", re.I)
+NESTED = re.compile(r"\btools\.([a-zA-Z0-9_]+)\s*\(")
+AWAITED_MCP = re.compile(
+    r"^\s*(?://[^\n]*\n\s*)*(?:(?:const|let|var)\s+\w+\s*=\s*|text\(\s*)?"
+    r"\(?\s*await\s+tools\.(mcp__\w+)\s*\(\s*\{[^()]*?\}\s*\)"
+)
+SAFE = re.compile(r"[\w.@+-]{1,100}")
+PRICES = json.loads((Path(__file__).parent / "vendor/pricing.json").read_text())[
+    "models"
+]
+
+
+def key(value):
+    return hashlib.sha256(str(value).encode()).hexdigest()[:16]
+
+
+def label(value, fallback="desconocido"):
+    return (
+        value
+        if isinstance(value, str)
+        and SAFE.fullmatch(value)
+        and not re.search(r"(?i)sk-|ghp_|github_pat_|[a-z0-9]{36,}", value)
+        else fallback
+    )
+
+
+def tokens(value):
+    if not isinstance(value, dict):
+        return None
+    data = dict(cached_input_tokens=0, reasoning_output_tokens=0)
+    data.update(value)
+    if type(data.get("input_tokens")) is int and type(data.get("output_tokens")) is int:
+        data.setdefault("total_tokens", data["input_tokens"] + data["output_tokens"])
+    return usage(data)
+
+
+def cost(model, totals, writes):
+    # Exact-model subset of token_dashboard/pricing.py. No tier guesses or subscription billing.
+    rate = PRICES.get(model)
+    if not rate or writes or not totals[4]:
+        return None
+    inputs, cached, outputs = totals[:3]
+    return round(
+        (
+            (inputs - cached) * rate["input"]
+            + cached * rate["cache_read"]
+            + outputs * rate["output"]
+        )
+        / 1_000_000,
+        6,
+    )
+
+
+def classify(text):
+    for pattern, kind in [
+        (r"error|fall[oa]|bug|corrig|fix\b", "Corrección"),
+        (r"audita|revisa|analiza|investiga|compar", "Análisis"),
+        (r"implement|desarroll|añad|crea|build", "Desarrollo"),
+    ]:
+        if re.search(pattern, text, re.I):
+            return kind
+    return "Otros"
+
+
+class Session:
+    def __init__(self, agent, identifier):
+        self.agent = agent
+        self.id = identifier
+        self.project = "General"
+        self.role = "principal"
+        self.agent_role = ""
+        self.address = "/root"
+        self.messages = []
+        self.exchanges = {}
+        self.task_name = self.nickname = ""
+        self.spawns = {}
+        self.parent = ""
+        self.model = "desconocido"
+        self.model_history = []
+        self.efforts = []
+        self.kind = "Otros"
+        self.times = []
+        self.count = Counter()
+        self.calls = {}
+        self.call_ids = set()
+        self.available = set()
+        self.tools = defaultdict(Counter)
+        self.skills = defaultdict(set)
+        self.signatures = set()
+        self.records = {}
+        self.legacy = []
+        self.previous = None
+        self.timeline = []
+        self.closed = False
+        self.skip = False
+
+    def event(self, name):
+        self.timeline.append([self.time, name])
+
+    def observe_model(self, name):
+        self.model = label(name, self.model)
+        if self.model != "desconocido" and (not self.model_history or self.model_history[-1][1] != self.model):
+            self.model_history.append([self.time, self.model])
+
+    def human(self, text):
+        if (
+            not isinstance(text, str)
+            or not text.strip()
+            or text.lstrip().startswith(
+                (
+                    "# AGENTS.md",
+                    "<environment_context>",
+                    "<permissions",
+                    "<subagent",
+                    "<turn_aborted",
+                    "<skill>",
+                    "<collaboration",
+                    "<system",
+                    "<user_instructions>",
+                )
+            )
+        ):
+            return
+        if not self.count["human"]:
+            self.kind = classify(text[:600])
+        elif CORRECTION.search(text[:300]):
+            self.count["corrections"] += 1
+            self.count["after"] += int(self.closed)
+            self.event("Posible corrección")
+        self.closed = False
+        self.count["human"] += 1
+        self.event("Mensaje de usuario")
+        for name in re.findall(r"\$([\w-]+)", text):
+            if name in self.available:
+                self.skills[name].update(("explicit", "mention"))
+
+    def call(self, identity, name, args):
+        if not identity or identity in self.call_ids:
+            return
+        self.call_ids.add(identity)
+        name = label(name)
+        raw = args if isinstance(args, str) else json.dumps(args)
+        signature = key((name, raw))
+        if signature in self.signatures and name not in (
+            "wait",
+            "write_stdin",
+            "sleep",
+        ):
+            self.count["repeat"] += 1
+        self.signatures.add(signature)
+        self.tools[name]["calls"] += 1
+        self.event(name)
+        if name == "spawn_agent":
+            try:
+                options = json.loads(raw)
+                task = options.get("task_name")
+                if isinstance(task, str) and task:
+                    address = key(self.address + "/" + task)
+                    role = label(options.get("agent_type", "default"), "")
+                    self.spawns.setdefault(address, []).append(role)
+            except (ValueError, AttributeError):
+                pass
+        if name in ("send_message", "followup_task", "interrupt_agent"):
+            try:
+                target = json.loads(raw).get("target")
+                if isinstance(target, str):
+                    address = target if target.startswith("/") else self.address + "/" + target
+                    record = [self.time, name, key(address), key(target), "pending", None, key(identity)]
+                    self.messages.append(record)
+                    self.exchanges[identity] = record
+            except (ValueError, AttributeError):
+                pass
+        commands = []
+        if name in ("exec", "functions.exec"):
+            commands = recorded_commands("wrapper", raw)
+            for fn in NESTED.findall(raw):
+                self.tools[label(fn)]["inferred"] += 1
+        elif name in (
+            "exec_command",
+            "functions.exec_command",
+            "shell_command",
+            "Bash",
+            "Read",
+            "shell",
+        ):
+            commands = recorded_commands("shell", raw)
+            if not commands:
+                try:
+                    data = json.loads(raw)
+                    if isinstance(data, dict):
+                        commands = [
+                            str(data.get("command") or data.get("file_path") or "")
+                        ]
+                except ValueError:
+                    pass
+        hits = []
+        if name == "Skill" and isinstance(args, dict):
+            hits.append((label(args.get("skill")), "used"))
+        for command in commands:
+            if re.search(r"(?im)^\s*(?:&\s*)?rtk(?:\.exe)?\s+", command):
+                self.tools["rtk"]["inferred"] += 1
+            for skill, part in SKILL.findall(command):
+                state = "load" if part.lower() == "skill.md" else "used"
+                if state == "used" and not re.search(
+                    r"(?im)^\s*(?:&|python|py\b|node|bash|sh\b)", command
+                ):
+                    continue
+                if (
+                    state == "load"
+                    and name != "Read"
+                    and not re.search(
+                        r"(?i)\b(Get-Content|cat|more|type|rtk read)\b", command
+                    )
+                ):
+                    continue
+                hits.append((label(skill), state))
+                self.skills[label(skill)].add("mention")
+        reliable = True
+        if name in ("exec", "functions.exec"):
+            reliable = (
+                len(commands) == 1
+                and NESTED.findall(raw) == ["exec_command"]
+                and not re.search(
+                    r"\b(if|for|while|function|switch)\b|\?|=>|&&|\|\|", raw
+                )
+            )
+        observed = ""
+        if name in ("exec", "functions.exec"):
+            match = AWAITED_MCP.match(raw)
+            if match and len(NESTED.findall(raw)) == 1:
+                observed = label(match[1], "")
+        if reliable and len(commands) == 1 and re.fullmatch(
+            r"(?i)\s*rtk(?:\.exe)?\s+[^\r\n;|&]+", commands[0]
+        ):
+            observed = "rtk"
+        self.calls[identity] = (
+            name,
+            self.time,
+            any(CHECK.search(c) for c in commands),
+            hits,
+            reliable,
+            observed,
+        )
+
+    def result(self, identity, value, failed=None):
+        call = self.calls.pop(identity, None)
+        if not call:
+            return
+        name, start, check, hits, reliable, observed = call
+        stat = self.tools[name]
+        stat["results"] += 1
+        stat["seconds"] += max(0, self.time - start)
+        text = "\n".join(text_parts(value))
+        codes = re.findall(r"Process exited with code (-?\d+)", text[:1000])
+        if name in ("exec", "wait", "functions.exec", "functions.wait"):
+            for item in decoded_wrapper_lines(text[:100000]):
+                codes.extend(known_shell_outcomes(item))
+        if failed is None:
+            if codes:
+                failed = any(int(c) != 0 for c in codes)
+            elif re.search(
+                r'(?i)^(?:error:|script failed|traceback)|"isError":\s*true', text[:500]
+            ):
+                failed = True
+        if observed and not failed and (
+            (observed == "rtk" and codes and not any(codes))
+            or (observed != "rtk" and "Script completed" in text[:250])
+        ):
+            self.tools[observed]["observed"] += 1
+        if failed:
+            stat["errors"] += 1
+            self.event("Fallo · " + name)
+        if identity in self.exchanges:
+            record = self.exchanges.pop(identity)
+            record[4:6] = ["error" if failed else "returned", self.time]
+        if check:
+            self.count["checks"] += 1
+            self.count["passed"] += int(reliable and failed is False)
+        for skill, state in hits:
+            if reliable and (
+                failed is False
+                or (state == "load" and "description:" in text and "name:" in text)
+            ):
+                self.skills[skill].add(state)
+            elif state == "load" and re.search(
+                r"(?m)^name: " + re.escape(skill) + r"\s*$", text
+            ):
+                self.skills[skill].add("load")
+
+    def codex(self, d):
+        p = d["payload"]
+        kind, t = d["type"], p.get("type")
+        if kind == "turn_context":
+            self.observe_model(p.get("model"))
+            effort = label(p.get("effort") or p.get("reasoning_effort"), "")
+            if not self.efforts or self.efforts[-1][1:] != [self.model, effort]:
+                self.efforts.append([self.time, self.model, effort])
+        elif kind == "token_usage_record" and p.get("thread_id", self.id) == self.id:
+            self.observe_model(p.get("model"))
+            token = tokens(p.get("usage"))
+            if token and p.get("response_id"):
+                self.records[p["response_id"]] = (
+                    label(p.get("model"), self.model),
+                    token,
+                    0,
+                )
+        elif kind == "event_msg":
+            if t == "token_count":
+                info = p.get("info") or {}
+                total = tokens(info.get("total_token_usage"))
+                last = tokens(info.get("last_token_usage"))
+                delta = (
+                    difference(total, self.previous)
+                    if total and self.previous
+                    else last
+                )
+                if (
+                    total
+                    and self.previous is None
+                    and last is None
+                    and not self.parent
+                    and self.role == "principal"
+                ):
+                    delta = total
+                if delta and delta[4]:
+                    self.legacy.append((self.model, delta, 0))
+                if total:
+                    self.previous = total
+            elif t == "user_message":
+                self.count["legacyHuman"] += 1
+                if not self.count["human"]:
+                    self.kind = classify(str(p.get("message", ""))[:600])
+            elif t == "task_complete":
+                self.closed = True
+                self.count["completed"] += 1
+                self.event("Turno finalizado")
+            elif t in ("turn_aborted", "task_started", "error", "context_compacted"):
+                self.count[t] += 1
+                self.event({"turn_aborted":"Interrumpido","task_started":"Inicio de turno",
+                            "error":"Error","context_compacted":"Compactación"}[t])
+            elif str(t).startswith("hook_") and t in (
+                "hook_started",
+                "hook_run_started",
+            ):
+                self.tools["hook." + label(p.get("hook_name") or p.get("event"))][
+                    "calls"
+                ] += 1
+        elif kind == "compacted":
+            self.count["compact"] += 1
+        elif kind == "response_item":
+            if t == "message" and p.get("role") == "user":
+                self.human(
+                    " ".join(
+                        str(c.get("text", ""))
+                        for c in p.get("content", [])
+                        if isinstance(c, dict)
+                    )
+                )
+            if t in ("function_call", "custom_tool_call"):
+                self.call(
+                    p.get("call_id"),
+                    p.get("name"),
+                    p.get("arguments") or p.get("input", ""),
+                )
+            if t in ("function_call_output", "custom_tool_call_output"):
+                self.result(p.get("call_id"), p.get("output", ""))
+
+    def claude(self, d):
+        msg = d.get("message") or {}
+        if d.get("type") == "summary" or d.get("subtype") == "compact_boundary":
+            self.count["compact"] += 1
+        if d.get("isSidechain"):
+            self.role = "subagente"
+        if d.get("type") == "assistant":
+            self.observe_model(msg.get("model"))
+            data = msg.get("usage")
+            if data and msg.get("id"):
+                cache = data.get("cache_read_input_tokens", 0)
+                write = data.get("cache_creation_input_tokens", 0)
+                inputs = data["input_tokens"] + cache + write
+                total = tokens(
+                    dict(
+                        input_tokens=inputs,
+                        cached_input_tokens=cache,
+                        output_tokens=data["output_tokens"],
+                    )
+                )
+                if total:
+                    self.records[msg["id"]] = (self.model, total, write)
+            if msg.get("stop_reason") == "end_turn":
+                self.closed = True
+                self.count["completed"] += 1
+                self.event("Turno finalizado")
+        content = msg.get("content", [])
+        if isinstance(content, str):
+            content = [dict(type="text", text=content)]
+        if (
+            d.get("type") == "user"
+            and not d.get("isMeta")
+            and not d.get("toolUseResult")
+        ):
+            self.human(
+                " ".join(b.get("text", "") for b in content if b.get("type") == "text")
+            )
+        for b in content:
+            if b.get("type") == "tool_use":
+                self.call(b.get("id"), b.get("name"), b.get("input", {}))
+            if b.get("type") == "tool_result":
+                self.result(
+                    b.get("tool_use_id"), b.get("content", ""), bool(b.get("is_error"))
+                )
+
+    def summary(self):
+        if not self.times:
+            return None
+        counts = self.count
+        counts["human"] = (
+            max(counts["human"], counts.pop("legacyHuman", 0))
+            if self.role == "principal"
+            else 0
+        )
+        counts["compact"] = max(counts["compact"], counts.pop("context_compacted", 0))
+        data = list(self.records.values()) or self.legacy
+        models = {}
+        for name, amounts, writes in data:
+            row = models.setdefault(name, [0] * 6)
+            for i, n in enumerate((*amounts, writes)):
+                row[i] += n
+        costs = [cost(name, row, row[5]) for name, row in models.items()]
+        total = [sum(row[i] for row in models.values()) for i in range(6)]
+        start, end = min(self.times), max(self.times)
+        if not models:
+            models[self.model] = total
+        return dict(
+            id=key(self.id),
+            parent=self.parent,
+            agent=self.agent,
+            project=self.project,
+            role=self.role,
+            agentRole=self.agent_role,
+            task=self.task_name,
+            nickname=self.nickname,
+            lastModel=self.model,
+            modelHistory=self.model_history,
+            efforts=self.efforts,
+            address=key(self.address),
+            messages=self.messages,
+            spawns=self.spawns,
+            kind=self.kind,
+            day=datetime.fromtimestamp(start).date().isoformat(),
+            start=start,
+            end=end,
+            models=models,
+            totals=total,
+            cost=sum(costs) if costs and None not in costs else None,
+            method="respuesta" if self.records else "contador" if data else "sin datos",
+            steps=len(data),
+            counts=counts,
+            tools=self.tools,
+            skills={s: sorted(v) for s, v in self.skills.items()},
+            timeline=self.timeline,
+        )
+
+
+def first_own_turn(path, identity):
+    """Some migrated rollouts wrap the copied parent history in a synthetic turn."""
+    with path.open("rb") as stream:
+        for line in stream:
+            if b"token_usage_record" not in line:
+                continue
+            try:
+                event = json.loads(line)
+                payload = event["payload"]
+                if event["type"] == "token_usage_record" and payload.get("thread_id") == identity:
+                    return payload.get("turn_id")
+            except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                continue
+
+
+def parse(path, agent, available=()):
+    session = Session(agent, path.stem)
+    session.available = set(available)
+    seen = set()
+    meta = False
+    context = first_turn = None
+    floor = 0
+    with path.open("rb") as stream:
+        for line in stream:
+            try:
+                d = json.loads(line)
+                if not isinstance(d, dict):
+                    raise ValueError()
+                stamp = utc(d.get("timestamp"))
+                if not stamp:
+                    continue
+                session.time = stamp.timestamp()
+                if agent == "Codex":
+                    p = d.get("payload")
+                    if not isinstance(p, dict):
+                        continue
+                    if d.get("type") == "session_meta":
+                        if meta:
+                            continue
+                        meta = True
+                        session.id = p.get("id") or path.stem
+                        session.address = str(p.get("agent_path") or "/root")
+                        role = role_for(p.get("source"))
+                        source = p.get("source")
+                        if isinstance(source, dict) and isinstance(
+                            source.get("subagent"), dict
+                        ):
+                            spawn = source["subagent"].get("thread_spawn") or {}
+                            session.agent_role = label(spawn.get("agent_role") or p.get("agent_role"), "")
+                            session.address = str(p.get("agent_path") or spawn.get("agent_path") or "")
+                            session.task_name = label(session.address.rsplit("/", 1)[-1], "")
+                            session.nickname = label(p.get("agent_nickname") or spawn.get("agent_nickname"), "")
+                        if role == "guardian":
+                            return None
+                        parent = p.get("parent_thread_id") or p.get("forked_from_id")
+                        if not parent and role == "child" and isinstance(source["subagent"], dict):
+                            parent = spawn.get("parent_thread_id")
+                        session.parent = key(parent) if parent else ""
+                        session.skip = bool(parent or role == "child")
+                        session.role = "subagente" if role == "child" else "principal"
+                        session.created = stamp.timestamp()
+                        session.project = project(p.get("cwd"))
+                    if d.get("type") == "turn_context":
+                        context = p.get("turn_id")
+                        saved_context = d
+                    synthetic = str(p.get("turn_id", "")).startswith("rollout-")
+                    if session.skip:
+                        if p.get("type") != "task_started":
+                            continue
+                        if synthetic:
+                            first_turn = first_own_turn(path, session.id)
+                        if first_turn and first_turn != (context if synthetic else p.get("turn_id")):
+                            continue
+                        if not first_turn and (p.get("started_at") or session.time) < int(session.created):
+                            continue
+                        if synthetic and first_turn and first_turn == context:
+                            session.codex(saved_context)
+                        session.skip = False
+                    if synthetic and p.get("type") == "task_complete":
+                        continue
+                    if p.get("type") in ("task_started", "task_complete", "turn_aborted"):
+                        bound = p.get("completed_at") or p.get("started_at")
+                        if type(bound) in (int, float) and floor < bound < 4102444800:
+                            floor = bound
+                    if session.time < floor:
+                        session.count["grouped"] = 1
+                        session.time = floor
+                    session.codex(d)
+                else:
+                    if d.get("uuid") in seen:
+                        continue
+                    if d.get("uuid"):
+                        seen.add(d["uuid"])
+                    if d.get("sessionId"):
+                        if "subagents" in path.parts:
+                            session.parent = key(d["sessionId"])
+                            session.role = "subagente"
+                            session.address = path.stem
+                        session.id = d["sessionId"] + (
+                            ":" + path.stem if "subagents" in path.parts else ""
+                        )
+                    if d.get("cwd"):
+                        session.project = project(d["cwd"])
+                    session.claude(d)
+                session.times.append(session.time)
+            except (
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                OverflowError,
+                RecursionError,
+            ):
+                session.count["invalid"] += 1
+    if len(session.timeline) > 10 and len(set(session.times)) == 1:
+        session.count["grouped"] = 1
+    return session.summary() if meta or agent == "Claude Code" else None
+
+
+def project(cwd):
+    parts = str(cwd or "").replace("\\", "/").strip("/").split("/")
+    if "Codex" in parts and "Documents" in parts:
+        return "Chats locales"
+    return label(parts[-1], "General")

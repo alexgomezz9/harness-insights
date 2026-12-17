@@ -1,0 +1,45 @@
+name: Checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - run: python -B -m unittest -v
+      - run: node --test test_monitor.mjs
+      - name: Start the dashboard and check the health endpoint
+        shell: pwsh
+        run: |
+          $dashboard = Start-Process python -ArgumentList "-B", "server.py" -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(10)
+            do {
+              if ($dashboard.HasExited) { throw "Dashboard stopped before becoming ready." }
+              try {
+                $response = Invoke-RestMethod "http://127.0.0.1:18741/health" -TimeoutSec 1
+                if ($response -eq "Harness Insights 2") { exit 0 }
+              } catch {}
+              Start-Sleep -Milliseconds 250
+            } until ((Get-Date) -ge $deadline)
+            throw "Dashboard did not answer the health check."
+          } finally {
+            if (-not $dashboard.HasExited) { Stop-Process -Id $dashboard.Id }
+          }
