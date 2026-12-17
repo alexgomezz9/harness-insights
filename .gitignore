@@ -8,3 +8,4 @@ __pycache__/
 *.jsonl
 *.csv
 sources.json
+release/

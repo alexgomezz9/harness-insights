@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import tomllib
+import webbrowser
 from metrics import parse, key, label
 
 ROOT = Path(__file__).resolve().parent
@@ -520,9 +521,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=PORT,
                         metavar="PORT", help=f"loopback port (default {PORT}, 0 chooses a free port)")
+    parser.add_argument("--browser", action=argparse.BooleanOptionalAction,
+                        default=getattr(sys, "frozen", False), help="open the dashboard in your browser")
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
     with LoopbackHTTPServer((LOOPBACK, args.port), Handler) as server:
-        print(f"http://{LOOPBACK}:{server.server_port}/", flush=True)
-        server.serve_forever()
+        url = f"http://{LOOPBACK}:{server.server_port}/"
+        print(url, flush=True)
+        if args.browser:
+            webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass

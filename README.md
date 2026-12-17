@@ -8,7 +8,19 @@ Harness Insights is a local dashboard for **Codex** and **Claude Code**. Follow 
 
 ## Get running
 
-Install **Python 3.11 or newer** and Git. The app uses Python's standard library and runs in your browser.
+**[Download the latest release](https://github.com/alexgomezz9/harness-insights/releases/latest).** Pick your platform, extract the archive and open the launcher. The portable download includes Python.
+
+| Platform | Download | Open after extracting |
+|---|---|---|
+| Windows 10/11, x64 | `HarnessInsights-windows-x64.zip` | `Harness Insights.exe` |
+| macOS 15+, Apple Silicon | `HarnessInsights-macos-arm64.tar.gz` | `Start Harness Insights.command` |
+| macOS 15+, Intel | `HarnessInsights-macos-x64.tar.gz` | `Start Harness Insights.command` |
+
+Keep the extracted folder together. The launcher starts the dashboard locally and opens it in your browser. Close its terminal window to stop it. The release includes SHA-256 checksums. These community builds are unsigned.
+
+### Run from source
+
+Install **Python 3.11 or newer** and Git. The dashboard uses Python's standard library.
 
 **Windows · PowerShell**
 
