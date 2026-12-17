@@ -13,12 +13,18 @@ if __name__ == "__main__":
     with LoopbackHTTPServer((LOOPBACK, 0), Handler) as server:
         origin = f"http://{LOOPBACK}:{server.server_port}"
         widget = DesktopWidget(lambda: {}, origin)
+        callback_errors = []
+        widget.root.report_callback_exception = lambda _kind, error, _trace: callback_errors.append(error)
         server.widget_request = widget.reopen
         http = threading.Thread(target=server.serve_forever, daemon=True)
         http.start()
         try:
             assert widget.root.state() == "withdrawn"
+            widget.refresh()
+            widget.root.update()
+            assert widget.root.state() == "normal"
             widget.state = {"Codex": {
+                "account": "Trabajo",
                 "active": 2, "tokens": 408000,
                 "quota": {"observed": time.time(), "windows": [
                     {"minutes": 300, "used": 68, "reset": int(time.time()) + 900},
@@ -27,7 +33,15 @@ if __name__ == "__main__":
             widget.refresh()
             widget.root.update()
             assert widget.root.state() == "normal"
-            assert "408,000" in widget.rows["Codex"][1]["text"]
+            assert widget.title["text"] == "Codex · Trabajo"
+            labels = widget.rows["Codex"][2].winfo_children()[0].winfo_children()
+            assert any(label["text"] == "32%"
+                       for label in labels if label.winfo_class() == "Label")
+            widget.state["Codex"]["quota"]["windows"][0]["used"] = 0
+            widget.refresh()
+            widget.root.update()
+            labels = widget.rows["Codex"][2].winfo_children()[0].winfo_children()
+            assert any(label["text"] == "100%" for label in labels if label.winfo_class() == "Label")
             original = widget.root.winfo_height()
             widget.fold_button.invoke()
             widget.root.update()
@@ -57,6 +71,7 @@ if __name__ == "__main__":
             widget.refresh()
             widget.root.update()
             assert not widget.reopen.is_set() and widget.root.state() == "normal"
+            assert not callback_errors, callback_errors
         finally:
             widget.root.destroy()
             server.shutdown()

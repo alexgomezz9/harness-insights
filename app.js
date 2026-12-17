@@ -124,7 +124,7 @@ $("#theme").onclick = () =>
 $("#export").innerHTML = icon("download") + " Exportar CSV";
 $("#reload").innerHTML = icon("refresh-cw");
 const widgetButton = $("#widget");
-widgetButton.innerHTML = icon("activity");
+widgetButton.innerHTML = icon("activity") + " Abrir flotante";
 widgetButton.onclick = async () => {
   try {
     const response = await fetch("/widget", {

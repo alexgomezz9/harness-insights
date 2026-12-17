@@ -4,7 +4,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from quota import capture_claude, codex_reading, load_claude, widget_activity
+from codex_account import active_account
+from quota import account_scope, capture_claude, codex_reading, load_claude, widget_activity
 
 
 class QuotaTests(unittest.TestCase):
@@ -38,15 +39,39 @@ class QuotaTests(unittest.TestCase):
         window = {"window_minutes": 300, "used_percent": 92}
         old = codex_reading({"primary": window}, 560)
         latest = codex_reading({"primary": dict(window, used_percent=4)}, 900)
+        other = codex_reading({"primary": dict(window, used_percent=65)}, 950)
+        account = {"scope": "work", "label": "Trabajo"}
         rows = [
-            dict(agent="Codex", end=750, timeline=[], totals=[0, 0, 0, 0, 4000], quota=old),
+            dict(agent="Codex", end=750, timeline=[], totals=[0, 0, 0, 0, 4000], quota=old,
+                 quotaScope="work", codexProfile="local"),
             dict(agent="Codex", end=920, timeline=[[920, "Turno finalizado"]],
-                 totals=[0, 0, 0, 0, 6200], quota=latest),
-            dict(agent="Codex", end=901, timeline=[], totals=[0, 0, 0, 0, 200]),
+                 totals=[0, 0, 0, 0, 6200], quota=latest, quotaScope="work", codexProfile="local"),
+            dict(agent="Codex", end=901, timeline=[], totals=[0, 0, 0, 0, 200],
+                 quotaScope="work", codexProfile="local"),
+            dict(agent="Codex", end=950, timeline=[], totals=[0, 0, 0, 0, 188000],
+                 quota=other, quotaScope="personal", codexProfile="local"),
+            dict(agent="Codex", end=960, timeline=[], totals=[0, 0, 0, 0, 188000],
+                 quota=other, quotaScope="work", codexProfile="other-profile"),
         ]
-        state = widget_activity(rows, None, 1000)
-        self.assertEqual(state["Codex"], {"active": 1, "tokens": 200, "quota": latest})
+        state = widget_activity(rows, None, 1000, account, "local")
+        self.assertEqual(state["Codex"], {"account": "Trabajo", "active": 1, "tokens": 200, "quota": latest})
         self.assertIsNone(state["Claude Code"]["quota"])
+        self.assertIsNone(widget_activity(rows, None, 1000)["Codex"]["quota"])
+        switched = widget_activity(rows, None, 1000, {"scope": "personal", "label": "Personal"}, "local")
+        self.assertEqual(switched["Codex"]["quota"], other)
+
+    def test_account_identity_uses_active_workspace_and_user(self):
+        response = {
+            "account/read": {"account": {"type": "chatgpt", "email": "someone@example.test"}, "userId": "user-2"},
+            "accountSession/list": {"activeSessionId": "two", "sessions": [
+                {"sessionId": "one", "userId": "user-1", "selectedWorkspaceAccountId": "space"},
+                {"sessionId": "two", "userId": "user-2", "selectedWorkspaceAccountId": "space"},
+            ]},
+        }
+        account = active_account(lambda method, _: response[method])
+        self.assertEqual(account, {"scope": account_scope("space", "user-2"), "label": "so…@e…"})
+        response["accountSession/list"]["activeSessionId"] = "one"
+        self.assertIsNone(active_account(lambda method, _: response[method]))
 
     def test_parser_keeps_rate_limit_only_from_recorded_events(self):
         from metrics import parse
@@ -54,11 +79,13 @@ class QuotaTests(unittest.TestCase):
         with TemporaryDirectory() as root:
             path = Path(root) / "rollout-fixture.jsonl"
             path.write_text(
-                '{"timestamp":"2026-01-01T10:00:00Z","type":"session_meta","payload":{"id":"fixture"}}\n'
+                '{"timestamp":"2026-01-01T10:00:00Z","type":"session_meta","payload":{"id":"fixture",'
+                '"account_scoped":true,"creator_account_id":"workspace","creator_user_id":"owner"}}\n'
                 '{"timestamp":"2026-01-01T10:00:02Z","type":"event_msg","payload":'
                 '{"type":"token_count","rate_limits":{"primary":{"used_percent":78,"window_minutes":300}}}}\n'
                 '{"timestamp":"2026-01-01T10:00:03Z","type":"event_msg","payload":{"type":"token_count"}}\n',
                 encoding="utf-8",
             )
-            reading = parse(path, "Codex")["quota"]
-            self.assertEqual(reading["windows"], [{"minutes": 300, "used": 78, "reset": None}])
+            row = parse(path, "Codex")
+            self.assertEqual(row["quotaScope"], account_scope("workspace", "owner"))
+            self.assertEqual(row["quota"]["windows"], [{"minutes": 300, "used": 78, "reset": None}])

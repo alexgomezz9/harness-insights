@@ -77,9 +77,9 @@ If port 18741 is occupied, append `--port 18742` to the Python command and open 
 
 ## Desktop quota widget
 
-The portable launcher enables a compact widget that appears near the bottom left when a session has recent activity. Drag its heading to move it. **Plegar** collapses it, **Cerrar** hides it, and **Abrir flotante** in the dashboard toolbar brings it back. If you run from source, add `--widget` to the launch command.
+The portable launcher opens the widget near the bottom left. Drag the heading to move it. **Plegar** collapses it, **Cerrar** hides it, and **Abrir flotante** at the bottom left of the dashboard brings it back. If you run from source, add `--widget` to the launch command.
 
-The widget separates observed tokens in active threads from provider-reported quota percentages and reset times. Codex values come from local rate-limit events. Claude Code uses an optional status-line connection. [Setup and freshness details](docs/quota.md)
+The blue bar shows the remaining 5-hour quota and the orange bar shows the remaining 7-day quota. Codex readings are matched to the signed-in user and workspace. The countdowns use provider-reported reset times. Claude Code uses an optional status-line connection. [Setup and freshness details](docs/quota.md)
 
 ![Desktop widget with 5-hour and weekly quota bars for Codex and Claude Code](docs/images/widget.png)
 

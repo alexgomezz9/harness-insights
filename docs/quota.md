@@ -1,10 +1,12 @@
 # Desktop quota widget
 
-The widget follows the dashboard's local profiles. It checks for activity and new readings every four seconds, and refreshes the reset countdown while it is visible. The 5-hour and weekly bars appear when the provider reports those windows. The most recent reported value is labelled with its age. After a reset time passes, the widget waits for the next provider reading. It never uses the token count to estimate a percentage.
+The widget checks for new readings every four seconds and refreshes the reset countdown while visible. Both bars show quota **remaining**. A provider reading of 17% used appears as 83% remaining. The footer shows when the provider last supplied a reading. When the reported reset time passes, the widget waits for a new reading before displaying a percentage. Token counts are tracked separately in the dashboard.
 
 ## Codex
 
-Run the portable launcher or add `--widget` to the source launch command. Use Codex as usual. The widget shows the latest general Codex quota reading across the configured profiles. If you switch accounts, the previous reading can remain visible until the new account writes a rate-limit event. The percentage is a single provider snapshot.
+Run the portable launcher or add `--widget` to the source launch command. The widget prefers the most recently active local profile, or the default active profile when the dashboard is idle. It uses the official local Codex app-server to identify the signed-in user and workspace, then displays the latest general rate-limit event attached to that same pair. It rechecks identity every 15 seconds and when it observes a changed credential-file timestamp. The launcher leaves the current account and credentials under Codex's control.
+
+After you switch accounts, the widget waits for a reading scoped to the new account. If identification fails or the local client has no account-scoped history, send a turn in Codex and check for a new reading. Quota follows the most recent provider event available locally. Clients can emit new readings while they run, and the widget displays the event time so you can see how current it is.
 
 ## Claude Code
 

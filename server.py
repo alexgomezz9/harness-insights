@@ -17,7 +17,8 @@ import time
 import tomllib
 import webbrowser
 from metrics import parse, key, label
-from quota import capture_claude, load_claude, widget_activity
+from codex_account import CodexAccount
+from quota import capture_claude, is_active, load_claude, widget_activity
 
 ROOT = Path(__file__).resolve().parent
 PORT = 18741
@@ -36,6 +37,7 @@ def data_dir(home):
 
 
 DB = data_dir(USER_ROOT) / "insights.sqlite"
+CODEX_ACCOUNT = CodexAccount()
 ASSETS = {
     "monitor.css": "text/css",
     "monitor.js": "text/javascript",
@@ -267,10 +269,12 @@ def collect(home, db, settings):
             found.add(source)
             try:
                 state = path.stat()
-                signature = f"graph10-{state.st_size}-{state.st_mtime_ns}"
+                signature = f"graph11-{state.st_size}-{state.st_mtime_ns}"
                 if previous.get(source) == signature:
                     continue
                 row = parse(path, agent, available)
+                if row and agent == "Codex":
+                    row["codexProfile"] = key(str(root.parent))
                 db.execute(
                     "INSERT OR REPLACE INTO files VALUES (?,?,?)",
                     (
@@ -515,6 +519,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_body(excerpt(review["id"], review["call"]).encode(), "text/plain")
             result = snapshot(review=review)
             result["widget"] = self.server.widget_request is not None
+            for row in result["rows"]:
+                for internal in ("quota", "quotaScope", "codexProfile"):
+                    row.pop(internal, None)
             return self.send_body(json.dumps(result).encode(), "application/json")
         except (ValueError, TypeError, KeyError):
             return self.send_error(400)
@@ -529,7 +536,16 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def load_widget():
-    return widget_activity(snapshot()["rows"], load_claude(DB.with_name("claude-quota.json")), time.time())
+    profiles = trace_profiles(USER_ROOT, DB.with_name("sources.json"), [])["Codex"]
+    roots = {key(str(profile)): profile for profile in profiles}
+    rows = snapshot()["rows"]
+    now = time.time()
+    activity = [row for row in rows if row.get("codexProfile") in roots and is_active(row, now)]
+    preferred = Path(os.environ["CODEX_HOME"]).expanduser() if os.environ.get("CODEX_HOME") else profiles[0]
+    profile = (roots[max(activity, key=lambda row: row["end"])["codexProfile"]]
+               if activity else preferred if preferred in profiles else profiles[0])
+    return widget_activity(rows, load_claude(DB.with_name("claude-quota.json")), now,
+                           CODEX_ACCOUNT.read(profile), key(str(profile)))
 
 
 if __name__ == "__main__":
@@ -547,8 +563,8 @@ if __name__ == "__main__":
             reading = capture_claude(sys.stdin.buffer, DB.with_name("claude-quota.json"))
         except (OSError, ValueError, RecursionError):
             reading = None
-        quota = " · ".join(f"{item['minutes'] // 60}h {item['used']:g}%" if item["minutes"] < 1440
-                           else f"{item['minutes'] // 1440}d {item['used']:g}%"
+        quota = " | ".join(f"{item['minutes'] // 60}h {100 - item['used']:g}% left" if item["minutes"] < 1440
+                           else f"{item['minutes'] // 1440}d {100 - item['used']:g}% left"
                            for item in reading["windows"]) if reading else ""
         print("Claude" + (" | " + quota if quota else ""))
         sys.exit(0)
