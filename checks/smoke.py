@@ -3,32 +3,35 @@
 from pathlib import Path
 import subprocess
 import sys
-import time
-from urllib.error import URLError
-from urllib.request import build_opener, ProxyHandler
+from threading import Timer
+from urllib.error import HTTPError
+from urllib.request import build_opener, ProxyHandler, Request
 
 
 if __name__ == "__main__":
     root = Path(__file__).resolve().parents[1]
     client = build_opener(ProxyHandler({}))
-    url = "http://127.0.0.1:18741"
-    with subprocess.Popen([sys.executable, "-B", "server.py"], cwd=root) as dashboard:
+    command = [sys.executable, "-B", "server.py", "--port", "0"]
+    with subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, text=True) as dashboard:
+        deadline = Timer(10, dashboard.terminate)
+        deadline.start()
         try:
-            deadline = time.monotonic() + 10
-            while True:
-                if dashboard.poll() is not None:
-                    raise RuntimeError(f"Dashboard exited with code {dashboard.returncode}")
-                try:
-                    with client.open(url + "/health", timeout=1) as response:
-                        if response.read() != b"Harness Insights 2":
-                            raise RuntimeError("The health response came from a different service")
-                    break
-                except URLError:
-                    if time.monotonic() >= deadline:
-                        raise
-                    time.sleep(0.1)
-            with client.open(url + "/", timeout=2) as response:
+            url = dashboard.stdout.readline().strip()
+            if not url.startswith("http://127.0.0.1:"):
+                raise RuntimeError(f"Dashboard did not announce a loopback URL: {url!r}")
+            with client.open(url + "health", timeout=2) as response:
+                if response.read() != b"Harness Insights 2":
+                    raise RuntimeError("The health response came from a different service")
+            with client.open(url, timeout=2) as response:
                 if b"<title>Harness Insights</title>" not in response.read():
                     raise RuntimeError("The dashboard HTML was not served")
+            try:
+                client.open(Request(url + "health", headers={"Origin": "https://example.test"}), timeout=2)
+            except HTTPError as error:
+                if error.code != 403:
+                    raise
+            else:
+                raise RuntimeError("The dashboard accepted an unrelated origin")
         finally:
+            deadline.cancel()
             dashboard.terminate()
