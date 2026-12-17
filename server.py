@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+from socketserver import TCPServer
 import sqlite3
 import sys
 import threading
@@ -429,6 +430,13 @@ def snapshot(home=USER_ROOT, path=DB, review=None):
         return data
 
 
+class LoopbackHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # A local-only listener does not need HTTPServer's reverse DNS lookup.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -515,6 +523,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
-    with ThreadingHTTPServer((LOOPBACK, args.port), Handler) as server:
+    with LoopbackHTTPServer((LOOPBACK, args.port), Handler) as server:
         print(f"http://{LOOPBACK}:{server.server_port}/", flush=True)
         server.serve_forever()
