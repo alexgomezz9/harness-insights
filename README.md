@@ -6,15 +6,19 @@
 
 Harness Insights is a local dashboard for **Codex** and **Claude Code**. Follow sessions as their traces come in, replay delegations, and see where a task spent tokens, retried tools, or needed another human turn. Record whether the work passed your review and use that evidence to decide what to change in your setup.
 
+![Agent map with a lead agent, four delegated tasks, communication links and a message inspector](docs/images/agents.png)
+
+The dotted lines show direct exchanges between agents. Select a message count to inspect who sent it and when, or move the timeline back to replay the handoffs. A card's task name, such as `quality`, comes from the delegation. The role above it, such as `reviewer`, describes the agent that handled it. All screenshots use synthetic data.
+
 ## Get running
 
 **[Download the latest release](https://github.com/alexgomezz9/harness-insights/releases/latest).** Pick your platform, extract the archive and open the launcher. The portable download includes Python.
 
 | Platform | Download | Open after extracting |
 |---|---|---|
-| Windows 10/11, x64 | `HarnessInsights-windows-x64.zip` | `Harness Insights.exe` |
-| macOS 15+, Apple Silicon | `HarnessInsights-macos-arm64.tar.gz` | `Start Harness Insights.command` |
-| macOS 15+, Intel | `HarnessInsights-macos-x64.tar.gz` | `Start Harness Insights.command` |
+| Windows 10/11, x64 | [Download ZIP](https://github.com/alexgomezz9/harness-insights/releases/latest/download/HarnessInsights-windows-x64.zip) | `Harness Insights.exe` |
+| macOS 15+, Apple Silicon | [Download archive](https://github.com/alexgomezz9/harness-insights/releases/latest/download/HarnessInsights-macos-arm64.tar.gz) | `Start Harness Insights.command` |
+| macOS 15+, Intel | [Download archive](https://github.com/alexgomezz9/harness-insights/releases/latest/download/HarnessInsights-macos-x64.tar.gz) | `Start Harness Insights.command` |
 
 Keep the extracted folder together. The launcher starts the dashboard locally and opens it in your browser. Close its terminal window to stop it. The release includes SHA-256 checksums. These community builds are unsigned.
 
@@ -49,6 +53,35 @@ If port 18741 is occupied, append `--port 18742` to the Python command and open 
 | **Agentes** | Follow delegation live or replay the timeline. Codex exposes more detail for roles, models and messages. |
 | **Arquitectura · Capacidades** | Explore your local setup and see where skills and tools left evidence of use. |
 | **Consumo · Evaluación** | Compare token use, review totals, and compare accepted outcomes across a setup change. |
+
+<details>
+<summary>Explore all seven dashboard views</summary>
+
+| Overview | Sessions |
+|---|---|
+| ![Daily activity and token usage](docs/images/overview.png) | ![Session list with models and reviews](docs/images/sessions.png) |
+
+| Agent map | Architecture |
+|---|---|
+| ![Agent graph with peer messages](docs/images/agents.png) | ![Map of local harness components](docs/images/architecture.png) |
+
+| Capabilities | Usage |
+|---|---|
+| ![Capabilities with observed evidence](docs/images/capabilities.png) | ![Observed token use by provider and model](docs/images/usage.png) |
+
+| Evaluation |
+|---|
+| ![Acceptance and activity before and after a comparison date](docs/images/evaluation.png) |
+
+</details>
+
+## Desktop quota widget
+
+The portable launcher enables a compact widget that appears near the bottom left when a session has recent activity. Drag its heading to move it. **Plegar** collapses it, **Cerrar** hides it, and **Abrir flotante** in the dashboard toolbar brings it back. If you run from source, add `--widget` to the launch command.
+
+The widget separates observed tokens in active threads from provider-reported quota percentages and reset times. Codex values come from local rate-limit events. Claude Code uses an optional status-line connection. [Setup and freshness details](docs/quota.md)
+
+![Desktop widget with 5-hour and weekly quota bars for Codex and Claude Code](docs/images/widget.png)
 
 ## Which sessions show up?
 
