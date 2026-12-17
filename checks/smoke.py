@@ -11,7 +11,12 @@ from urllib.request import build_opener, ProxyHandler, Request
 if __name__ == "__main__":
     root = Path(__file__).resolve().parents[1]
     client = build_opener(ProxyHandler({}))
-    command = [sys.executable, "-B", "server.py", "--port", "0"]
+    startup = (
+        "import faulthandler, runpy; "
+        "faulthandler.dump_traceback_later(5); "
+        "runpy.run_path('server.py', run_name='__main__')"
+    )
+    command = [sys.executable, "-B", "-c", startup, "--port", "0"]
     with subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, text=True) as dashboard:
         deadline = Timer(10, dashboard.terminate)
         deadline.start()
