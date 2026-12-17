@@ -26,14 +26,14 @@ def build(output):
         args = [
             sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir",
             "--name", NAME, "--specpath", str(work), "--workpath", str(work / "work"),
-            "--distpath", str(work / "dist"), "--add-data", "vendor:vendor",
+            "--distpath", str(work / "dist"), "--add-data", f"{ROOT / 'vendor'}:vendor",
         ]
         if not mac:
-            args.extend(["--icon", "insights.ico"])
+            args.extend(["--icon", str(ROOT / "insights.ico")])
         for asset in ASSETS:
             if not asset.startswith("vendor/"):
-                args.extend(["--add-data", f"{asset}:."])
-        subprocess.run([*args, "server.py"], cwd=ROOT, check=True)
+                args.extend(["--add-data", f"{ROOT / asset}:."])
+        subprocess.run([*args, str(ROOT / "server.py")], cwd=ROOT, check=True)
 
         bundle = work / "dist" / NAME
         if mac:
