@@ -207,6 +207,9 @@ nav a[aria-current]:after {
   border: 0;
   color: var(--muted);
 }
+.utility button[hidden] {
+  display: none;
+}
 .utility button:hover {
   background: var(--soft);
   color: var(--accent);

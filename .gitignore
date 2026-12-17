@@ -8,4 +8,5 @@ __pycache__/
 *.jsonl
 *.csv
 sources.json
+claude-quota.json
 release/

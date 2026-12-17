@@ -123,6 +123,20 @@ $("#theme").onclick = () =>
   theme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 $("#export").innerHTML = icon("download") + " Exportar CSV";
 $("#reload").innerHTML = icon("refresh-cw");
+const widgetButton = $("#widget");
+widgetButton.innerHTML = icon("activity");
+widgetButton.onclick = async () => {
+  try {
+    const response = await fetch("/widget", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    if (!response.ok) throw Error();
+  } catch {
+    $("#sync").textContent = "No se pudo abrir el flotante. Comprueba el lanzador de escritorio.";
+  }
+};
 $("#toggle").innerHTML = icon("sliders-horizontal") + " Filtros";
 $("#toggle").onclick = () => {
   const open = $("#filters").classList.toggle("open");
@@ -1088,6 +1102,7 @@ async function refresh(review, automatic = false) {
     if (tab === 5) remember();
     next.rows.sort((a, b) => b.start - a.start);
     data = next;
+    widgetButton.hidden = !data.widget;
     for (const k of filterKeys) {
       const el = $("#" + k),
         value = el.value;

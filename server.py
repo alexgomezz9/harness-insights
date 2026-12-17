@@ -17,6 +17,7 @@ import time
 import tomllib
 import webbrowser
 from metrics import parse, key, label
+from quota import capture_claude, load_claude, widget_activity
 
 ROOT = Path(__file__).resolve().parent
 PORT = 18741
@@ -266,7 +267,7 @@ def collect(home, db, settings):
             found.add(source)
             try:
                 state = path.stat()
-                signature = f"graph9-{state.st_size}-{state.st_mtime_ns}"
+                signature = f"graph10-{state.st_size}-{state.st_mtime_ns}"
                 if previous.get(source) == signature:
                     continue
                 row = parse(path, agent, available)
@@ -432,6 +433,8 @@ def snapshot(home=USER_ROOT, path=DB, review=None):
 
 
 class LoopbackHTTPServer(ThreadingHTTPServer):
+    widget_request = None
+
     def server_bind(self):
         # A local-only listener does not need HTTPServer's reverse DNS lookup.
         TCPServer.server_bind(self)
@@ -481,7 +484,7 @@ class Handler(BaseHTTPRequestHandler):
         if not post and self.path in ["/", *("/" + name for name in ASSETS)]:
             file = self.path[1:] or "index.html"
             return self.send_body((ROOT / file).read_bytes(), ASSETS[file])
-        if self.path not in (("/review", "/excerpt") if post else ("/data",)):
+        if self.path not in (("/review", "/excerpt", "/widget") if post else ("/data",)):
             return self.send_error(404)
         try:
             review = None
@@ -499,11 +502,19 @@ class Handler(BaseHTTPRequestHandler):
                     not isinstance(v, str) for v in review.values()
                 ):
                     raise ValueError()
+                if self.path == "/widget":
+                    if self.server.widget_request is None:
+                        return self.send_error(404)
+                    if review:
+                        raise ValueError()
+                    self.server.widget_request.set()
+                    return self.send_body(b"{}", "application/json")
                 if self.path == "/excerpt":
                     if self.headers.get("Sec-Fetch-Site") != "same-origin":
                         return self.send_error(403)
                     return self.send_body(excerpt(review["id"], review["call"]).encode(), "text/plain")
             result = snapshot(review=review)
+            result["widget"] = self.server.widget_request is not None
             return self.send_body(json.dumps(result).encode(), "application/json")
         except (ValueError, TypeError, KeyError):
             return self.send_error(400)
@@ -517,21 +528,55 @@ class Handler(BaseHTTPRequestHandler):
         self.serve(True)
 
 
+def load_widget():
+    return widget_activity(snapshot()["rows"], load_claude(DB.with_name("claude-quota.json")), time.time())
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=PORT,
                         metavar="PORT", help=f"loopback port (default {PORT}, 0 chooses a free port)")
     parser.add_argument("--browser", action=argparse.BooleanOptionalAction,
                         default=getattr(sys, "frozen", False), help="open the dashboard in your browser")
+    parser.add_argument("--widget", action=argparse.BooleanOptionalAction,
+                        default=getattr(sys, "frozen", False), help="show the native quota widget during activity")
+    parser.add_argument("--claude-status", action="store_true", help="read the Claude Code status line JSON on stdin")
     args = parser.parse_args()
+    if args.claude_status:
+        try:
+            reading = capture_claude(sys.stdin.buffer, DB.with_name("claude-quota.json"))
+        except (OSError, ValueError, RecursionError):
+            reading = None
+        quota = " · ".join(f"{item['minutes'] // 60}h {item['used']:g}%" if item["minutes"] < 1440
+                           else f"{item['minutes'] // 1440}d {item['used']:g}%"
+                           for item in reading["windows"]) if reading else ""
+        print("Claude" + (" | " + quota if quota else ""))
+        sys.exit(0)
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
     with LoopbackHTTPServer((LOOPBACK, args.port), Handler) as server:
         url = f"http://{LOOPBACK}:{server.server_port}/"
+        widget = None
+        if args.widget:
+            try:
+                from desktop_widget import DesktopWidget
+                widget = DesktopWidget(load_widget, url)
+                server.widget_request = widget.reopen
+            except (ImportError, RuntimeError) as error:
+                print(f"Widget: {error}", file=sys.stderr)
         print(url, flush=True)
         if args.browser:
             webbrowser.open(url)
         try:
-            server.serve_forever()
+            if widget:
+                http = threading.Thread(target=server.serve_forever, daemon=True)
+                http.start()
+                try:
+                    widget.run()
+                finally:
+                    server.shutdown()
+                    http.join()
+            else:
+                server.serve_forever()
         except KeyboardInterrupt:
             pass

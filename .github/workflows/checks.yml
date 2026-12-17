@@ -27,3 +27,5 @@ jobs:
       - run: node --test test_monitor.mjs
       - name: Start the dashboard and check the health endpoint
         run: python -B checks/smoke.py
+      - name: Check native widget controls and local reopening
+        run: python -B -m checks.smoke_widget

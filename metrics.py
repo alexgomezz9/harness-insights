@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 import hashlib
 import json
+from quota import codex_reading
 from pathlib import Path
 import re
 from vendor.audit import (
@@ -120,6 +121,7 @@ class Session:
         self.records = {}
         self.legacy = []
         self.previous = None
+        self.quota = None
         self.timeline = []
         self.closed = False
         self.skip = False
@@ -336,6 +338,9 @@ class Session:
                 )
         elif kind == "event_msg":
             if t == "token_count":
+                reading = codex_reading(p.get("rate_limits"), self.time)
+                if reading and (self.quota is None or reading["observed"] >= self.quota["observed"]):
+                    self.quota = reading
                 info = p.get("info") or {}
                 total = tokens(info.get("total_token_usage"))
                 last = tokens(info.get("last_token_usage"))
@@ -482,6 +487,7 @@ class Session:
             end=end,
             models=models,
             totals=total,
+            quota=self.quota,
             cost=sum(costs) if costs and None not in costs else None,
             method="respuesta" if self.records else "contador" if data else "sin datos",
             steps=len(data),
