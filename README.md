@@ -56,6 +56,14 @@ If port 18741 is occupied, append `--port 18742` to the Python command and open 
 
 ## Inside the harness
 
+**Overview · Rankings** puts skills, tool calls and delegated roles side by side. Open a ranking to inspect the evidence behind it.
+
+![Top of the overview with skill, tool and delegation rankings](docs/images/overview.png)
+
+**Overview · Trends** compares observed token usage in main sessions and subagents, with activity and review indicators below.
+
+![Lower overview with the activity graph and session indicators](docs/images/overview-activity.png)
+
 **Architecture** shows how instructions and evaluations, skills, MCP servers, tools and models fit together in your local setup. The highlighted model has the most tokens in the selected sessions.
 
 ![Harness architecture with layers for instructions, capabilities and execution](docs/images/architecture.png)
@@ -67,9 +75,7 @@ If port 18741 is occupied, append `--port 18742` to the Python command and open 
 <details>
 <summary>Explore the other dashboard views</summary>
 
-| Overview | Sessions |
-|---|---|
-| ![Daily activity and token usage](docs/images/overview.png) | ![Session list with models and reviews](docs/images/sessions.png) |
+![Session list with models and reviews](docs/images/sessions.png)
 
 | Usage | Evaluation |
 |---|---|
