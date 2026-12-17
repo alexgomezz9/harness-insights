@@ -211,11 +211,22 @@ nav a[aria-current]:after {
   position: fixed;
   left: 18px;
   bottom: 14px;
-  z-index: 3;
+  z-index: 120;
+  max-width: calc(100vw - 36px);
+}
+.widget-launch button {
   border-radius: 999px;
   background: var(--panel);
 }
-.widget-launch[hidden] {
+.widget-launch [role="status"] {
+  display: block;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.widget-launch [role="status"]:empty {
   display: none;
 }
 .utility button:hover {

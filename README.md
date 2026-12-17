@@ -54,30 +54,38 @@ If port 18741 is occupied, append `--port 18742` to the Python command and open 
 | **Arquitectura · Capacidades** | Explore your local setup and see where skills and tools left evidence of use. |
 | **Consumo · Evaluación** | Compare token use, review totals, and compare accepted outcomes across a setup change. |
 
+## Inside the harness
+
+**Overview · Rankings** puts skills, tool calls and delegated roles side by side. Open a ranking to inspect the evidence behind it.
+
+![Top of the overview with skill, tool and delegation rankings](docs/images/overview.png)
+
+**Overview · Trends** compares observed token usage in main sessions and subagents, with activity and review indicators below.
+
+![Lower overview with the activity graph and session indicators](docs/images/overview-activity.png)
+
+**Architecture** shows how instructions and evaluations, skills, MCP servers, tools and models fit together in your local setup. The highlighted model has the most tokens in the selected sessions.
+
+![Harness architecture with layers for instructions, capabilities and execution](docs/images/architecture.png)
+
+**Skill evidence** shows how many sessions referenced, loaded or executed each skill. **Aporte validado** counts accepted sessions where a reviewer credited that skill.
+
+![Skill metrics ranked by validated contribution, with executions, reads and references](docs/images/capabilities.png)
+
 <details>
-<summary>Explore all seven dashboard views</summary>
+<summary>Explore the other dashboard views</summary>
 
-| Overview | Sessions |
+![Session list with models and reviews](docs/images/sessions.png)
+
+| Usage | Evaluation |
 |---|---|
-| ![Daily activity and token usage](docs/images/overview.png) | ![Session list with models and reviews](docs/images/sessions.png) |
-
-| Agent map | Architecture |
-|---|---|
-| ![Agent graph with peer messages](docs/images/agents.png) | ![Map of local harness components](docs/images/architecture.png) |
-
-| Capabilities | Usage |
-|---|---|
-| ![Capabilities with observed evidence](docs/images/capabilities.png) | ![Observed token use by provider and model](docs/images/usage.png) |
-
-| Evaluation |
-|---|
-| ![Acceptance and activity before and after a comparison date](docs/images/evaluation.png) |
+| ![Observed token use by provider and model](docs/images/usage.png) | ![Acceptance and activity before and after a comparison date](docs/images/evaluation.png) |
 
 </details>
 
 ## Desktop quota widget
 
-The portable launcher opens the widget near the bottom left. Drag a bar to move it. Hover to reveal the active account and the fold and close controls. **Abrir flotante** at the bottom left of the dashboard brings it back. If you run from source, add `--widget` to the launch command.
+The portable launcher opens the widget near the bottom left. Drag a bar to move it. Hover to reveal the active account. The fold and close controls stay visible. **Abrir flotante** at the bottom left of the dashboard brings it back. If you run from source, add `--widget` to the launch command.
 
 The blue bar shows the remaining 5-hour quota and the orange bar shows the remaining 7-day quota. Each bar includes a reset countdown. Codex readings are matched to the signed-in user and workspace. Claude Code uses an optional status-line connection. [Setup and freshness details](docs/quota.md)
 
