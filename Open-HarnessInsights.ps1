@@ -10,7 +10,7 @@ try {
     if (-not (Test-HarnessInsightsReady)) {
         $python = (Get-Command python.exe).Source
         $server = Join-Path $PSScriptRoot 'server.py'
-        $process = Start-Process -FilePath $python -ArgumentList @('-B', ('"' + $server + '"')) -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru
+        $process = Start-Process -FilePath $python -ArgumentList @('-B', ('"' + $server + '"'), '--widget') -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru
         for ($i=0; $i -lt 20; $i++) {
             Start-Sleep -Milliseconds 350
             if (Test-HarnessInsightsReady) { break }

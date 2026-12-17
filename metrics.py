@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 import hashlib
 import json
+from quota import account_scope, codex_reading
 from pathlib import Path
 import re
 from vendor.audit import (
@@ -120,6 +121,8 @@ class Session:
         self.records = {}
         self.legacy = []
         self.previous = None
+        self.quota = None
+        self.quota_scope = None
         self.timeline = []
         self.closed = False
         self.skip = False
@@ -336,6 +339,9 @@ class Session:
                 )
         elif kind == "event_msg":
             if t == "token_count":
+                reading = codex_reading(p.get("rate_limits"), self.time)
+                if reading and (self.quota is None or reading["observed"] >= self.quota["observed"]):
+                    self.quota = reading
                 info = p.get("info") or {}
                 total = tokens(info.get("total_token_usage"))
                 last = tokens(info.get("last_token_usage"))
@@ -482,6 +488,8 @@ class Session:
             end=end,
             models=models,
             totals=total,
+            quota=self.quota,
+            quotaScope=self.quota_scope,
             cost=sum(costs) if costs and None not in costs else None,
             method="respuesta" if self.records else "contador" if data else "sin datos",
             steps=len(data),
@@ -554,6 +562,8 @@ def parse(path, agent, available=()):
                         session.role = "subagente" if role == "child" else "principal"
                         session.created = stamp.timestamp()
                         session.project = project(p.get("cwd"))
+                        if p.get("account_scoped") is True:
+                            session.quota_scope = account_scope(p.get("creator_account_id"), p.get("creator_user_id"))
                     if d.get("type") == "turn_context":
                         context = p.get("turn_id")
                         saved_context = d

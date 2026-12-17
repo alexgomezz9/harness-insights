@@ -207,6 +207,17 @@ nav a[aria-current]:after {
   border: 0;
   color: var(--muted);
 }
+.widget-launch {
+  position: fixed;
+  left: 18px;
+  bottom: 14px;
+  z-index: 3;
+  border-radius: 999px;
+  background: var(--panel);
+}
+.widget-launch[hidden] {
+  display: none;
+}
 .utility button:hover {
   background: var(--soft);
   color: var(--accent);

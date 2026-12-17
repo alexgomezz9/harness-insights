@@ -24,9 +24,9 @@ let selected = "",
 const id = (r) => r.id.slice(0, 6);
 export const origin = (r) =>
   ({
-    profile: "Tu perfil",
-    default: "Por defecto",
-    other: "Otro rol",
+    profile: "Rol en tu perfil",
+    default: "Predeterminado",
+    other: "Rol fuera del perfil",
     unknown: "Sin evidencia",
     conflict: "Discrepancia",
   })[r.origin] || "Principal";
@@ -41,8 +41,8 @@ export function provenance(r) {
         : "Sin lanzamiento inequívoco.";
   return (
     {
-      profile: "El rol " + name + " coincide con tu perfil actual. ",
-      default: "Agente predeterminado de " + r.agent + ". ",
+      profile: "El nombre del rol " + name + " coincide con una definición de tu perfil actual. ",
+      default: "Lanzamiento con el rol predeterminado de " + r.agent + ". ",
       other: "El rol " + name + " no figura en tu perfil actual. ",
       conflict: "El rol registrado " + name + " difiere del solicitado. ",
       unknown: "Origen sin confirmar. ",
@@ -392,7 +392,7 @@ export function graph(rows, esc, compact) {
         const caption = isRoot
           ? "Tu chat · " + r.agent
           : r.origin === "default"
-            ? "default · Codex"
+            ? origin(r) + " · " + r.agent
             : rawRole(r)+" · "+origin(r);
         return `<div class="unit ${r.context ? "context" : ""} ${shape.dense && depth ? "dense" : ""} ${isRoot ? "captain" : ""} ${focus === r.id ? "picked" : ""} ${recent(r, t) ? "working" : ""} ${r.start > t ? "future" : ""}" style="left:${x - w / 2}px;top:${y}px;width:${w}px;height:${h}px">
        <button class="unitBody" data-node="${r.id}" title="${esc(name)} · ${esc(spec(r,t))}${r.context?" · Fuera del filtro":""}">

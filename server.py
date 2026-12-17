@@ -15,7 +15,10 @@ import sys
 import threading
 import time
 import tomllib
+import webbrowser
 from metrics import parse, key, label
+from codex_account import CodexAccount
+from quota import capture_claude, is_active, load_claude, widget_activity
 
 ROOT = Path(__file__).resolve().parent
 PORT = 18741
@@ -34,6 +37,7 @@ def data_dir(home):
 
 
 DB = data_dir(USER_ROOT) / "insights.sqlite"
+CODEX_ACCOUNT = CodexAccount()
 ASSETS = {
     "monitor.css": "text/css",
     "monitor.js": "text/javascript",
@@ -265,10 +269,12 @@ def collect(home, db, settings):
             found.add(source)
             try:
                 state = path.stat()
-                signature = f"graph9-{state.st_size}-{state.st_mtime_ns}"
+                signature = f"graph11-{state.st_size}-{state.st_mtime_ns}"
                 if previous.get(source) == signature:
                     continue
                 row = parse(path, agent, available)
+                if row and agent == "Codex":
+                    row["codexProfile"] = key(str(root.parent))
                 db.execute(
                     "INSERT OR REPLACE INTO files VALUES (?,?,?)",
                     (
@@ -431,6 +437,8 @@ def snapshot(home=USER_ROOT, path=DB, review=None):
 
 
 class LoopbackHTTPServer(ThreadingHTTPServer):
+    widget_request = None
+
     def server_bind(self):
         # A local-only listener does not need HTTPServer's reverse DNS lookup.
         TCPServer.server_bind(self)
@@ -480,7 +488,7 @@ class Handler(BaseHTTPRequestHandler):
         if not post and self.path in ["/", *("/" + name for name in ASSETS)]:
             file = self.path[1:] or "index.html"
             return self.send_body((ROOT / file).read_bytes(), ASSETS[file])
-        if self.path not in (("/review", "/excerpt") if post else ("/data",)):
+        if self.path not in (("/review", "/excerpt", "/widget") if post else ("/data",)):
             return self.send_error(404)
         try:
             review = None
@@ -498,11 +506,22 @@ class Handler(BaseHTTPRequestHandler):
                     not isinstance(v, str) for v in review.values()
                 ):
                     raise ValueError()
+                if self.path == "/widget":
+                    if self.server.widget_request is None:
+                        return self.send_error(404)
+                    if review:
+                        raise ValueError()
+                    self.server.widget_request.set()
+                    return self.send_body(b"{}", "application/json")
                 if self.path == "/excerpt":
                     if self.headers.get("Sec-Fetch-Site") != "same-origin":
                         return self.send_error(403)
                     return self.send_body(excerpt(review["id"], review["call"]).encode(), "text/plain")
             result = snapshot(review=review)
+            result["widget"] = self.server.widget_request is not None
+            for row in result["rows"]:
+                for internal in ("quota", "quotaScope", "codexProfile"):
+                    row.pop(internal, None)
             return self.send_body(json.dumps(result).encode(), "application/json")
         except (ValueError, TypeError, KeyError):
             return self.send_error(400)
@@ -516,13 +535,64 @@ class Handler(BaseHTTPRequestHandler):
         self.serve(True)
 
 
+def load_widget():
+    profiles = trace_profiles(USER_ROOT, DB.with_name("sources.json"), [])["Codex"]
+    roots = {key(str(profile)): profile for profile in profiles}
+    rows = snapshot()["rows"]
+    now = time.time()
+    activity = [row for row in rows if row.get("codexProfile") in roots and is_active(row, now)]
+    preferred = Path(os.environ["CODEX_HOME"]).expanduser() if os.environ.get("CODEX_HOME") else profiles[0]
+    profile = (roots[max(activity, key=lambda row: row["end"])["codexProfile"]]
+               if activity else preferred if preferred in profiles else profiles[0])
+    return widget_activity(rows, load_claude(DB.with_name("claude-quota.json")), now,
+                           CODEX_ACCOUNT.read(profile), key(str(profile)))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=PORT,
                         metavar="PORT", help=f"loopback port (default {PORT}, 0 chooses a free port)")
+    parser.add_argument("--browser", action=argparse.BooleanOptionalAction,
+                        default=getattr(sys, "frozen", False), help="open the dashboard in your browser")
+    parser.add_argument("--widget", action=argparse.BooleanOptionalAction,
+                        default=getattr(sys, "frozen", False), help="show the native quota widget during activity")
+    parser.add_argument("--claude-status", action="store_true", help="read the Claude Code status line JSON on stdin")
     args = parser.parse_args()
+    if args.claude_status:
+        try:
+            reading = capture_claude(sys.stdin.buffer, DB.with_name("claude-quota.json"))
+        except (OSError, ValueError, RecursionError):
+            reading = None
+        quota = " | ".join(f"{item['minutes'] // 60}h {100 - item['used']:g}% left" if item["minutes"] < 1440
+                           else f"{item['minutes'] // 1440}d {100 - item['used']:g}% left"
+                           for item in reading["windows"]) if reading else ""
+        print("Claude" + (" | " + quota if quota else ""))
+        sys.exit(0)
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
     with LoopbackHTTPServer((LOOPBACK, args.port), Handler) as server:
-        print(f"http://{LOOPBACK}:{server.server_port}/", flush=True)
-        server.serve_forever()
+        url = f"http://{LOOPBACK}:{server.server_port}/"
+        widget = None
+        if args.widget:
+            try:
+                from desktop_widget import DesktopWidget
+                widget = DesktopWidget(load_widget)
+                server.widget_request = widget.reopen
+            except (ImportError, RuntimeError) as error:
+                print(f"Widget: {error}", file=sys.stderr)
+        print(url, flush=True)
+        if args.browser:
+            webbrowser.open(url)
+        try:
+            if widget:
+                http = threading.Thread(target=server.serve_forever, daemon=True)
+                http.start()
+                try:
+                    widget.run()
+                finally:
+                    server.shutdown()
+                    http.join()
+            else:
+                server.serve_forever()
+        except KeyboardInterrupt:
+            pass

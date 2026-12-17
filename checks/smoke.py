@@ -11,9 +11,11 @@ from urllib.request import build_opener, ProxyHandler, Request
 if __name__ == "__main__":
     root = Path(__file__).resolve().parents[1]
     client = build_opener(ProxyHandler({}))
-    command = [sys.executable, "-B", "server.py", "--port", "0"]
+    bundled = bool(sys.argv[1:])
+    command = sys.argv[1:] or [sys.executable, "-B", "server.py"]
+    command += ["--port", "0", "--no-browser", "--widget" if bundled else "--no-widget"]
     with subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, text=True) as dashboard:
-        deadline = Timer(10, dashboard.terminate)
+        deadline = Timer(12, dashboard.kill)
         deadline.start()
         try:
             url = dashboard.stdout.readline().strip()
@@ -32,6 +34,13 @@ if __name__ == "__main__":
                     raise
             else:
                 raise RuntimeError("The dashboard accepted an unrelated origin")
+            if bundled:
+                reopen = Request(url + "widget", data=b"{}", headers={
+                    "Origin": url.rstrip("/"), "Content-Type": "application/json",
+                })
+                with client.open(reopen, timeout=2) as response:
+                    if response.status != 200:
+                        raise RuntimeError("The bundled native widget did not accept the reopen request")
         finally:
             deadline.cancel()
-            dashboard.terminate()
+            dashboard.kill()
