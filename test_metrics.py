@@ -1,5 +1,6 @@
 import json
 import unittest
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from concurrent.futures import ThreadPoolExecutor
@@ -24,17 +25,44 @@ class TestMetrics(unittest.TestCase):
             content=[dict(text="SECRET_EXAMPLE")],
         )
 
-    def add(self, event, **payload):
+    def add(self, event, *, stamp="2026-01-01T10:00:00Z", **payload):
         with self.path.open("a") as out:
             out.write(
                 json.dumps(
-                    dict(timestamp="2026-01-01T10:00:00Z", type=event, payload=payload)
+                    dict(timestamp=stamp, type=event, payload=payload)
                 )
                 + "\n"
             )
 
     def get(self):
         return snapshot(self.root, self.db)
+
+    def test_codex_native_skill_instructions_count_as_a_read(self):
+        skill = self.root / ".agents/skills/feature-workflow/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        instructions = "---\nname: feature-workflow\ndescription: Fixture.\n---\n\nReview the diff.\n"
+        skill.write_text(instructions, encoding="utf-8")
+        self.add(
+            "response_item", type="message", role="user",
+            content=[dict(text="Use $feature-workflow")],
+        )
+        self.add(
+            "response_item", type="message", role="user",
+            content=[dict(text=f"<skill>\n<name>feature-workflow</name>\n<path>{skill}</path>\n"
+                               f"{instructions}</skill>")],
+            internal_chat_message_metadata_passthrough=dict(
+                content_item_kinds=["skills.selected_skill_instructions"]
+            ),
+        )
+        self.add(
+            "response_item", type="message", role="user",
+            content=[dict(text="<skill>\n<name>pasted</name>\n"
+                               "<path>/demo/pasted/SKILL.md</path>\nSample text.\n</skill>")],
+            internal_chat_message_metadata_passthrough=dict(content_item_kinds=["user.text"]),
+        )
+        row = self.get()["rows"][0]
+        self.assertEqual(row["skills"], {"feature-workflow": ["explicit", "load", "mention"]})
+        self.assertEqual(row["counts"]["human"], 2)
 
     def test_migrated_agent_context_before_start(self):
         self.path = self.path.with_name("rollout-old.jsonl")
@@ -91,6 +119,48 @@ class TestMetrics(unittest.TestCase):
         self.path.unlink()
         self.assertNotEqual(second["revision"], self.get()["revision"])
 
+    def test_activity_is_counted_on_the_day_it_happened_in_an_existing_chat(self):
+        skill = self.root / ".agents/skills/feature-workflow/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("---\nname: feature-workflow\ndescription: Fixture.\n---\n")
+        # Fix the clock relative to the server's local day.
+        self.path.write_text("")
+        day_one = datetime(2026, 1, 1, 23, 55).astimezone().isoformat()
+        day_two = datetime(2026, 1, 2, 0, 5).astimezone().isoformat()
+        self.add("session_meta", stamp=day_one, id="one", source="cli")
+        for day in (day_one, day_two):
+            self.add("response_item", stamp=day, type="message", role="user",
+                     content=[dict(text="Use $feature-workflow")])
+        self.add("token_usage_record", stamp=day_one, response_id="first",
+                 model="model-one", usage=dict(input_tokens=6, output_tokens=2))
+        initial = self.get()
+        self.add("token_usage_record", stamp=day_two, response_id="first",
+                 model="model-one", usage=dict(input_tokens=6, output_tokens=2))
+        self.add("token_usage_record", stamp=day_two, response_id="second",
+                 model="model-two", usage=dict(input_tokens=30, output_tokens=5))
+        self.add("response_item", stamp=day_two, type="message", role="user",
+                 content=[dict(text="<skill>\n<name>feature-workflow</name>\n"
+                               "<path>/demo/feature-workflow/SKILL.md</path>\n"
+                               "Review the diff.\n</skill>")],
+                 internal_chat_message_metadata_passthrough=dict(
+                     content_item_kinds=["skills.selected_skill_instructions"]
+                 ))
+        self.add("response_item", stamp=day_two, type="function_call",
+                 name="fixture_tool", call_id="seen", arguments="{}")
+        updated = self.get()
+        r = updated["rows"][0]
+        self.assertNotEqual(initial["revision"], updated["revision"])
+        self.assertEqual(r["day"], "2026-01-01")
+        self.assertEqual(r["totals"][4], 43)
+        first, second = r["daily"].values()
+        self.assertEqual((first["totals"][4], second["totals"][4]), (8, 35))
+        self.assertEqual(list(second["models"]), ["model-two"])
+        self.assertEqual(first["skills"]["feature-workflow"], ["explicit", "mention"])
+        self.assertEqual(second["skills"]["feature-workflow"], ["explicit", "load", "mention"])
+        self.assertEqual(first["tools"], {})
+        self.assertEqual(second["tools"], {"fixture_tool": {"calls": 1}})
+        self.assertEqual(second["followups"], 1)
+
     def test_excerpt_only_for_indexed_message(self):
         self.add("response_item", type="function_call", call_id="to1", name="send_message",
                  arguments=json.dumps(dict(target="child", message="PRIVATE_TEST\npassword=fake")))
@@ -102,6 +172,32 @@ class TestMetrics(unittest.TestCase):
         for invalid in ("0"*16, "../other"):
             with self.assertRaises(ValueError):
                 excerpt(row["id"], invalid, self.root, self.db)
+
+    def test_initial_assignment_readable_with_inline_redaction(self):
+        prompt = "Review report 12345678 in https://example.test/a and reply."
+        self.add("response_item", type="custom_tool_call", name="spawn_agent", call_id="s",
+                 input=json.dumps(dict(task_name="review", message=prompt)))
+        self.add("response_item", type="custom_tool_call_output", call_id="s", output="")
+        row = self.get()["rows"][0]
+        message = row["messages"][0]
+        self.assertEqual(message[1], "spawn_agent")
+        self.assertEqual(message[4], "returned")
+        self.assertNotIn(prompt.encode(), self.db.read_bytes())
+        self.assertEqual(
+            excerpt(row["id"], message[6], self.root, self.db),
+            "Review report [dato protegido] in [dato protegido] and reply.",
+        )
+
+    def test_opaque_message_records_the_exchange_without_a_preview(self):
+        body = "Ab0_" * 40
+        self.add("response_item", type="function_call", name="send_message", call_id="s",
+                 arguments=json.dumps(dict(target="review", message=body)))
+        row = self.get()["rows"][0]
+        message = row["messages"][0]
+        self.assertEqual(message[7], "opaque")
+        self.assertNotIn(body.encode(), self.db.read_bytes())
+        with self.assertRaises(ValueError):
+            excerpt(row["id"], message[6], self.root, self.db)
 
     def test_graph_uses_own_events_and_hides_message_bodies(self):
         self.add("response_item", type="function_call", name="spawn_agent", call_id="s",

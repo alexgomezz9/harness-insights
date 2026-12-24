@@ -48,7 +48,7 @@ If port 18741 is occupied, append `--port 18742` to the Python command and open 
 
 | View | What you can do |
 |---|---|
-| **Resumen** | Spot changes in activity, token use, follow-ups, and failures. |
+| **Resumen** | See today's activity by default, or use **Filtros** to compare earlier dates. |
 | **Sesiones** | Find a task by title, project, or model. Inspect its tools and mark the outcome. |
 | **Agentes** | Follow delegation live or replay the timeline. Codex exposes more detail for roles, models and messages. |
 | **Arquitectura · Capacidades** | Explore your local setup and see where skills and tools left evidence of use. |
@@ -112,11 +112,11 @@ Accounts can share a profile. The dashboard reads every compatible local trace i
 
 Use absolute paths or paths starting with `~/`. On Windows you can use forward slashes, for example `C:/Profiles/codex-work`. Point each entry at the profile folder containing `sessions` or `projects`. The app deduplicates copies of the same session ID. It can index cloud or remote sessions once compatible JSONL files are accessible locally.
 
-If a session seems missing, go to **Sesiones → Filtros → Limpiar**, clear the search box and turn off **Con actividad** if selected. Hit **Actualizar**. **Hasta** filters by the session's start date, and **Agente** can hide the other provider.
+If a session seems missing, choose **Sesiones → Filtros → Todo el historial**, clear the search box and turn off **Con actividad** if selected. Hit **Actualizar**. The date range uses days with recorded activity, including activity in sessions that started earlier.
 
 ## Keep your own data
 
-The server listens on loopback. It reads local traces and stores metrics, project and task labels, and your reviews in local SQLite. The Codex agent map can read a private message excerpt on demand. The dashboard uses no API key or remote telemetry. Keep raw JSONL, local databases, CSVs and screenshots with real client data out of issues and pull requests.
+The server listens on loopback. It reads local traces and stores metrics, project and task labels, and your reviews in local SQLite. The Codex agent map lists exchanges and can show an excerpt when the local trace contains readable message text. The dashboard uses no API key or remote telemetry. Keep raw JSONL, local databases, CSVs and screenshots with real client data out of issues and pull requests.
 
 Token totals come from recorded usage. API costs use a static reference where a matching rate exists. In **Evaluación**, use your review to decide whether a change improved the work.
 

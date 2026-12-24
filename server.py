@@ -16,11 +16,19 @@ import threading
 import time
 import tomllib
 import webbrowser
-from metrics import parse, key, label
+from metrics import (
+    COLLABORATION_TEXT,
+    collaboration_args,
+    collaboration_text_status,
+    key,
+    label,
+    parse,
+)
 from codex_account import CodexAccount
 from quota import capture_claude, is_active, load_claude, widget_activity
 
 ROOT = Path(__file__).resolve().parent
+INDEX_VERSION = "daily-activity-v1"
 PORT = 18741
 LOOPBACK = "127.0.0.1"
 LOCK = threading.Lock()
@@ -48,6 +56,7 @@ ASSETS = {
     "vendor/manrope.woff2": "font/woff2",
     "vendor/mono.woff2": "font/woff2",
     "graph.js": "text/javascript",
+    "period.js": "text/javascript",
     "index.html": "text/html",
     "app.js": "text/javascript",
     "style.css": "text/css",
@@ -246,7 +255,7 @@ def pulse(profiles, settings):
                 mark(path)
     for profile in profiles["Codex"]:
         mark(profile / "session_index.jsonl")
-    return key(sorted(stamps))
+    return key((INDEX_VERSION, sorted(stamps)))
 
 
 def collect(home, db, settings):
@@ -269,7 +278,7 @@ def collect(home, db, settings):
             found.add(source)
             try:
                 state = path.stat()
-                signature = f"graph11-{state.st_size}-{state.st_mtime_ns}"
+                signature = f"{INDEX_VERSION}-{state.st_size}-{state.st_mtime_ns}"
                 if previous.get(source) == signature:
                     continue
                 row = parse(path, agent, available)
@@ -363,6 +372,28 @@ def collect(home, db, settings):
     )
 
 
+PROTECTED_LINE = re.compile(
+    r"\b(?:authorization|bearer\s|password|passwd|secret|contraseña|api[_-]?key|"
+    r"token\s*[:=]|private key)",
+    re.I,
+)
+PROTECTED_VALUE = re.compile(
+    r"https?://[^\s<>\"']+|\S+@\S+|(?:sk-|ghp_|github_pat_)[\w-]+|[\w-]{36,}|\d{8,}",
+    re.I,
+)
+EXCERPT_LIMIT = 4000
+
+
+def protected_excerpt(message):
+    parts = [
+        "[línea protegida]" if PROTECTED_LINE.search(line)
+        else PROTECTED_VALUE.sub("[dato protegido]", line)
+        for line in message.splitlines()
+    ]
+    text = "\n".join(parts)
+    return text[:EXCERPT_LIMIT] + ("…" if len(text) > EXCERPT_LIMIT else "")
+
+
 def excerpt(thread, call, home=USER_ROOT, path=DB):
     """Fetch one indexed collaboration message only after an explicit local request."""
     if not all(re.fullmatch(r"[a-f0-9]{16}", part) for part in (thread, call)):
@@ -372,7 +403,8 @@ def excerpt(thread, call, home=USER_ROOT, path=DB):
         for source, body in db.execute("SELECT source,body FROM files WHERE body IS NOT NULL"):
             row = json.loads(body)
             if row["agent"] == "Codex" and row["id"] == thread and any(
-                m[6:] == [call] and m[1] in ("send_message", "followup_task") for m in row["messages"]
+                len(m) > 7 and m[6] == call and m[7] == "readable" and m[1] in COLLABORATION_TEXT
+                for m in row["messages"]
             ):
                 allowed.add(source)
     if not allowed:
@@ -381,7 +413,8 @@ def excerpt(thread, call, home=USER_ROOT, path=DB):
         if agent != "Codex":
             continue
         for file in root.rglob("rollout-*.jsonl"):
-            if key(str(file)) not in allowed or file.is_symlink() or not file.resolve().is_relative_to(root.resolve()):
+            if (key(str(file)) not in allowed or file.is_symlink()
+                    or not file.resolve().is_relative_to(root.resolve())):
                 continue
             with file.open("rb") as stream:
                 for line in stream:
@@ -390,17 +423,15 @@ def excerpt(thread, call, home=USER_ROOT, path=DB):
                         item = event["payload"]
                         if event["type"] == "session_meta" and key(item.get("id")) != thread:
                             break
-                        if (event["type"] != "response_item" or item.get("type") != "function_call"
-                                or item.get("name") not in ("send_message", "followup_task")
+                        if (event["type"] != "response_item"
+                                or item.get("type") not in ("function_call", "custom_tool_call")
+                                or item.get("name") not in COLLABORATION_TEXT
                                 or key(item.get("call_id")) != call):
                             continue
-                        message = json.loads(item["arguments"])["message"]
-                        if not isinstance(message, str):
-                            continue
-                        mask = r"(?i)sk-|ghp_|github_pat_|authorization|bearer |password|passwd|secret|contraseña|api[_-]?key|token\s*[:=]|private key|[\w-]{36,}|\S+@\S+|https?://|\d{8,}"
-                        parts = ["[línea protegida]" if re.search(mask, s) else s
-                                 for s in message[:1600].splitlines()]
-                        return "\n".join(parts) + ("…" if len(message) > 1600 else "")
+                        args = collaboration_args(item.get("arguments") or item.get("input"))
+                        message = args.get("message")
+                        if collaboration_text_status(message) == "readable":
+                            return protected_excerpt(message)
                     except (KeyError, AttributeError, TypeError, ValueError, RecursionError):
                         continue
     raise ValueError()

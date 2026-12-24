@@ -67,6 +67,7 @@ let pair = "",
   mode = "activity";
 const keyFor = (a, b) => [a.id, b.id].sort().join("/");
 const typesOfCall = {
+  spawn_agent: "Encargo inicial",
   send_message: "Mensaje",
   followup_task: "Nuevo encargo",
   interrupt_agent: "Interrupción",
@@ -76,7 +77,6 @@ const action = (e) =>
   {
     exec: "Ejecutar herramientas",
     wait: "Esperar resultado",
-    spawn_agent: "Delegar tarea",
     wait_agent: "Esperar agente",
     apply_patch: "Editar archivos",
     list_agents: "Consultar equipo",
@@ -87,10 +87,13 @@ export function exchanges(nodes, t) {
   for (const from of nodes)
     for (const m of from.messages) {
       if (m[0] > t) continue;
-      const dest = nodes.filter(
-        (n) => (n.address === m[2] || n.id === m[3]) && n.start <= m[0],
+      const spawned = m[1] === "spawn_agent";
+      const candidates = nodes.filter(
+        (n) => n !== from && (spawned ? n.parent === from.id && n.start <= t : n.start <= m[0]),
       );
-      const to = dest.length === 1 ? dest[0] : null;
+      const matches = candidates.filter((n) => n.address === m[2]);
+      const to = candidates.find((n) => n.id === m[3]) ||
+        (matches.length === 1 ? matches[0] : null);
       list.push({
         from,
         to,
@@ -98,6 +101,7 @@ export function exchanges(nodes, t) {
         name: m[1],
         outcome: m[5] != null && m[5] <= t ? m[4] : "pending",
         call: m[6],
+        textStatus: m[7],
         key: to ? keyFor(from, to) : "",
       });
     }
@@ -290,11 +294,17 @@ export function graph(rows, esc, compact) {
             `<div class="trace"><code title="${stamp(time)}">${clock(time)}</code><span>${esc(action(name))}${action(name) !== name ? "<small>" + esc(name) + "</small>" : ""}</span></div>`,
         )
         .join("") || "<p>Sin acciones en este instante.</p>";
+    const preview = (m) => {
+      if (m.textStatus === "opaque") return "<small>Texto no disponible en la traza de Codex.</small>";
+      if (m.textStatus !== "readable") return "";
+      const verb = m.name === "spawn_agent" ? "Leer encargo" : "Leer mensaje";
+      return `<details class="excerpt" data-thread="${m.from.id}" data-call="${m.call}"><summary>${verb}</summary><div></div></details>`;
+    };
     const communications =
       msgs
         .map(
           (m) =>
-            `<div class="exchange"><div>${go(m.from)} → ${go(m.to)}</div><b>${typesOfCall[m.name]}</b> · ${m.outcome === "error" ? "Fallo" : m.outcome === "returned" ? "Con respuesta" : "Sin respuesta registrada"}<small>${stamp(m.time)} · ${m.name}</small>${m.name === "interrupt_agent" ? "" : `<details class="excerpt" data-thread="${m.from.id}" data-call="${m.call}"><summary>Leer extracto privado</summary><div></div></details>`}</div>`,
+            `<div class="exchange"><div>${go(m.from)} → ${go(m.to)}</div><b>${typesOfCall[m.name]}</b> · ${m.outcome === "error" ? "Fallo" : m.outcome === "returned" ? "Con respuesta" : "Sin respuesta registrada"}<small>${stamp(m.time)} · ${m.name}</small>${preview(m)}</div>`,
         )
         .join("") || "<p>Sin comunicaciones en este instante.</p>";
     const side = get("agentDetail"),
@@ -519,11 +529,11 @@ export function graph(rows, esc, compact) {
               call: panel.dataset.call,
             }),
           });
-          if (!res.ok) throw Error();
-          const text = await res.text();
+          if (!res.ok && res.status !== 400) throw Error();
+          const text = res.ok ? await res.text() : "";
           if (panel.open) content.textContent = text || "Sin texto disponible.";
         } catch {
-          content.textContent =
+          if (panel.open) content.textContent =
             "Extracto no disponible. Cierra y vuelve a abrir para reintentar.";
         }
       },

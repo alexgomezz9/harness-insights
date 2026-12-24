@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { periodBounds, sessionInPeriod } from "./period.js";
 
 globalThis.document = { addEventListener() {} };
 const { networks, includeContext, state, model } = await import("./monitor.js");
@@ -68,6 +69,18 @@ test("Sin resolución única no se inventa el destinatario", () => {
   const duplicate = { ...leaf, id: "another" };
   assert.equal(exchanges([...rows, duplicate], 18)[0].to, null);
 });
+test("El encargo inicial se enlaza aunque el hijo arranque después", () => {
+  const [stamp, result] = [3, 5];
+  const parent = {
+    ...root,
+    messages: [[stamp, "spawn_agent", sub.address, "", "returned", result, "call", "readable"]],
+  };
+  const child = { ...sub, start: 4, messages: [] };
+  assert.equal(exchanges([parent, child], stamp)[0].to, null);
+  const [assignment] = exchanges([parent, child], result);
+  assert.equal(assignment.to, child);
+  assert.equal(assignment.textStatus, "readable");
+});
 test("El cierre explícito prevalece y la actividad reciente caduca", () => {
   const r = {
     ...root,
@@ -80,4 +93,40 @@ test("El cierre explícito prevalece y la actividad reciente caduca", () => {
   assert.equal(state(r, 25), "Reciente");
   assert.equal(state(r, 31), "Turno cerrado");
   assert.equal(state(root, 182), "Sin señal reciente");
+});
+
+test("Los períodos usan días locales y la semana empieza el lunes", () => {
+  const sunday = new Date(2026, 1, 8, 23, 55);
+  assert.deepEqual(periodBounds("today", sunday), ["2026-02-08", "2026-02-08"]);
+  assert.deepEqual(periodBounds("yesterday", new Date(2026, 1, 1)), ["2026-01-31", "2026-01-31"]);
+  assert.deepEqual(periodBounds("week", sunday), ["2026-02-02", "2026-02-08"]);
+  assert.deepEqual(periodBounds("week", new Date(2026, 1, 9)), ["2026-02-09", "2026-02-09"]);
+  assert.deepEqual(periodBounds("all", sunday), ["", ""]);
+});
+
+test("El período y el modelo limitan los tokens y las señales del hilo", () => {
+  const one = [6, 1, 2, 0, 8, 0], two = [6, 3, 4, 0, 10, 0];
+  const day = (model, usage, skills, followups) => ({
+    models: { [model]: usage }, totals: usage, cost: null, counts: { human: 1 },
+    tools: { exec: { calls: 1 } }, steps: 1, skills, followups,
+  });
+  const row = {
+    day: "2026-02-07", models: { one, two }, totals: [12, 4, 6, 0, 18, 0],
+    daily: {
+      "2026-02-07": day("one", one, { "feature-workflow": ["mention"] }, 0),
+      "2026-02-08": day("two", two, { "feature-workflow": ["load"] }, 1),
+    },
+  };
+  const today = sessionInPeriod(row, "2026-02-08", "2026-02-08");
+  assert.equal(today.totals[4], 10);
+  assert.equal(today.counts.human, 1);
+  assert.equal(today.followups, 1);
+  assert.equal(today.tools.exec.calls, 1);
+  assert.deepEqual(today.skills["feature-workflow"], ["load"]);
+  assert.equal(sessionInPeriod(row, "2026-02-08", "", "one"), null);
+  const week = sessionInPeriod(row, "2026-02-02", "2026-02-08");
+  assert.equal(week.totals[4], 18);
+  assert.deepEqual(week.skills["feature-workflow"], ["mention", "load"]);
+  assert.equal(week.tools.exec.calls, 2);
+  assert.equal(sessionInPeriod(row, "", ""), row);
 });
