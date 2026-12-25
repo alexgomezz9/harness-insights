@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
+from metrics import key, subagent_reply_key
 from server import snapshot, excerpt
 
 
@@ -36,6 +37,57 @@ class TestMetrics(unittest.TestCase):
 
     def get(self):
         return snapshot(self.root, self.db)
+
+    def test_subagent_replies_index_only_own_completed_final_answers(self):
+        def final_answer(text):
+            self.add("response_item", type="message", role="assistant", phase="final_answer",
+                     content=[dict(type="output_text", text=text)])
+
+        final_answer("PARENT_REPLY")
+        self.add("event_msg", type="task_complete")
+        self.path = self.path.with_name("rollout-replies.jsonl")
+        self.add("session_meta", id="child", parent_thread_id="one",
+                 source=dict(subagent={}), subagent_history_start_ordinal=5)
+        self.add("session_meta", id="one", source="cli")
+        self.add("event_msg", type="task_started", turn_id="inherited")
+        final_answer("INHERITED_REPLY")
+        self.add("event_msg", type="task_complete", turn_id="inherited")
+        self.add("event_msg", type="task_started", turn_id="first")
+        self.add("response_item", type="reasoning",
+                 content=[dict(type="reasoning_text", text="REASONING_FIXTURE")])
+        self.add("response_item", type="message", role="assistant", phase="commentary",
+                 content=[dict(type="output_text", text="PROGRESS_FIXTURE")])
+        final_answer("FIRST_REPLY\npassword=fake")
+        self.assertEqual(next(row for row in self.get()["rows"] if row["parent"])["subagentReplies"], [])
+        self.add("event_msg", type="task_complete", turn_id="first")
+        self.add("event_msg", type="task_started", turn_id="aborted")
+        final_answer("ABORTED_REPLY")
+        self.add("event_msg", type="turn_aborted", turn_id="aborted")
+        self.add("event_msg", type="task_started", turn_id="followup",
+                 stamp="2026-01-01T10:00:15Z")
+        self.add("response_item", type="message", role="assistant", phase="final_answer",
+                 stamp="2026-01-01T10:00:16Z", content=[dict(type="output_text", text="FOLLOWUP_REPLY")])
+        self.add("event_msg", type="task_complete", turn_id="followup",
+                 stamp="2026-01-01T10:00:17Z")
+
+        result = self.get()
+        child = next(row for row in result["rows"] if row["parent"])
+        parent = next(row for row in result["rows"] if not row["parent"])
+        self.assertEqual(parent["subagentReplies"], [])
+        self.assertEqual(child["publicNotes"], [])
+        self.assertEqual(len(child["subagentReplies"]), 2)
+        (first, initial), (second, followup) = child["subagentReplies"]
+        self.assertLess(first, second)
+        self.assertEqual(excerpt(child["id"], initial, self.root, self.db), "FIRST_REPLY\n[línea protegida]")
+        self.assertEqual(excerpt(child["id"], followup, self.root, self.db), "FOLLOWUP_REPLY")
+        for line in (3, 6, 7, 11):
+            with self.assertRaises(ValueError):
+                excerpt(child["id"], subagent_reply_key(key("child"), "2026-01-01T10:00:00Z", line),
+                        self.root, self.db)
+        with self.assertRaises(ValueError):
+            excerpt(parent["id"], initial, self.root, self.db)
+        self.assertNotIn("FIRST_REPLY", json.dumps(result))
+        self.assertNotIn(b"FOLLOWUP_REPLY", self.db.read_bytes())
 
     def test_codex_native_skill_instructions_count_as_a_read(self):
         skill = self.root / ".agents/skills/feature-workflow/SKILL.md"

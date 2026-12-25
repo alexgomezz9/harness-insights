@@ -149,10 +149,9 @@ def collaboration_text_status(message):
     return "opaque" if OPAQUE_MESSAGE.fullmatch(message.strip()) else "readable"
 
 
-def public_note(item):
-    """Recognize the explicit marker only in user-visible Codex commentary."""
+def assistant_text(item, phase):
     if (item.get("type") != "message" or item.get("role") != "assistant"
-            or item.get("phase") != "commentary"):
+            or item.get("phase") != phase):
         return None
     content = item.get("content")
     if not isinstance(content, list) or not all(
@@ -160,7 +159,12 @@ def public_note(item):
         and isinstance(part.get("text"), str) for part in content
     ):
         return None
-    heading, _, body = "".join(part["text"] for part in content).partition("\n")
+    return "".join(part["text"] for part in content)
+
+
+def public_note(item):
+    """Recognize the explicit marker only in user-visible Codex commentary."""
+    heading, _, body = (assistant_text(item, "commentary") or "").partition("\n")
     match = PUBLIC_NOTE_HEADER.fullmatch(heading.rstrip(" \t\r"))
     if match and label(match[3], "") and collaboration_text_status(body) == "readable":
         return match[1] or match[2], match[3], body.strip()
@@ -169,6 +173,16 @@ def public_note(item):
 
 def public_note_key(thread, timestamp, line_number, kind, task):
     return key(("public-note", thread, timestamp, line_number, kind, task))
+
+
+def subagent_reply(item):
+    text = assistant_text(item, "final_answer")
+    if collaboration_text_status(text) == "readable":
+        return text.strip()
+
+
+def subagent_reply_key(thread, timestamp, line_number):
+    return key(("subagent-reply", thread, timestamp, line_number))
 
 
 class Session:
@@ -181,6 +195,9 @@ class Session:
         self.address = "/root"
         self.messages = []
         self.public_notes = []
+        self.subagent_replies = []
+        self.subagent_history_start = 0
+        self.reply_turn = self.pending_reply = None
         self.exchanges = {}
         self.task_name = self.nickname = ""
         self.spawns = {}
@@ -438,6 +455,9 @@ class Session:
     def codex(self, d, line_number=None):
         p = d["payload"]
         kind, t = d["type"], p.get("type")
+        if (self.role == "subagente" and line_number is not None
+                and line_number >= self.subagent_history_start):
+            self.track_subagent_reply(d, line_number)
         if kind == "turn_context":
             self.observe_model(p.get("model"))
             effort = label(p.get("effort") or p.get("reasoning_effort"), "")
@@ -513,6 +533,21 @@ class Session:
                 )
             if t in ("function_call_output", "custom_tool_call_output"):
                 self.result(p.get("call_id"), p.get("output", ""))
+
+    def track_subagent_reply(self, event, line_number):
+        item = event["payload"]
+        if event["type"] == "event_msg":
+            turn = item.get("turn_id", "")
+            if item.get("type") == "task_started":
+                self.reply_turn, self.pending_reply = turn, None
+            elif turn == self.reply_turn and item.get("type") in ("task_complete", "turn_aborted"):
+                if item["type"] == "task_complete" and self.pending_reply:
+                    self.subagent_replies.append(self.pending_reply)
+                self.reply_turn = self.pending_reply = None
+        elif (event["type"] == "response_item" and self.reply_turn is not None
+                and subagent_reply(item)):
+            reply = subagent_reply_key(key(self.id), event["timestamp"], line_number)
+            self.pending_reply = [self.time, reply]
 
     def claude(self, d):
         msg = d.get("message") or {}
@@ -612,6 +647,7 @@ class Session:
             address=key(self.address),
             messages=self.messages,
             publicNotes=self.public_notes,
+            subagentReplies=self.subagent_replies,
             spawns=self.spawns,
             kind=self.kind,
             day=day_key(start),
@@ -693,6 +729,9 @@ def parse(path, agent, available=()):
                         session.parent = key(parent) if parent else ""
                         session.skip = bool(parent or role == "child")
                         session.role = "subagente" if role == "child" else "principal"
+                        history_start = p.get("subagent_history_start_ordinal")
+                        if type(history_start) is int and history_start >= 0:
+                            session.subagent_history_start = history_start
                         session.created = stamp.timestamp()
                         session.project = project(p.get("cwd"))
                         if p.get("account_scoped") is True:

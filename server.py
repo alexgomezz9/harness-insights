@@ -25,6 +25,8 @@ from metrics import (
     parse,
     public_note,
     public_note_key,
+    subagent_reply,
+    subagent_reply_key,
 )
 from codex_account import CodexAccount
 from delegation_hook import dispatch_path, protected_excerpt, read_dispatches
@@ -32,7 +34,7 @@ from quota import capture_claude, is_active, load_claude, widget_activity
 from trace_io import trace_lines
 
 ROOT = Path(__file__).resolve().parent
-INDEX_VERSION = "delegation-notes-v2"
+INDEX_VERSION = "subagent-message-timeline-v1"
 PORT = 18741
 LOOPBACK = "127.0.0.1"
 LOCK = threading.Lock()
@@ -395,7 +397,7 @@ def collect(home, db, settings):
 
 
 def excerpt(thread, call, home=USER_ROOT, path=DB):
-    """Fetch one indexed message or public note on explicit local request."""
+    """Fetch one indexed communication on explicit local request."""
     if not all(re.fullmatch(r"[a-f0-9]{16}", part) for part in (thread, call)):
         raise ValueError()
     allowed = {}
@@ -407,6 +409,10 @@ def excerpt(thread, call, home=USER_ROOT, path=DB):
                 continue
             if any(note[3] == call for note in row.get("publicNotes", ())):
                 allowed[source] = "public"
+            elif row["role"] == "subagente" and any(
+                reply[1] == call for reply in row.get("subagentReplies", ())
+            ):
+                allowed[source] = "subagent"
             elif any(
                 len(m) > 7 and m[6] == call and m[7] == "readable" and m[1] in COLLABORATION_TEXT
                 for m in row["messages"]
@@ -437,13 +443,23 @@ def excerpt(thread, call, home=USER_ROOT, path=DB):
                     or file.is_symlink() or not file.resolve().is_relative_to(root.resolve())):
                 continue
             with trace_lines(file) as stream:
+                session_verified = False
                 for line_number, line in enumerate(stream):
                     try:
                         event = json.loads(line)
                         item = event["payload"]
-                        if event["type"] == "session_meta" and key(item.get("id")) != thread:
-                            break
-                        if event["type"] != "response_item":
+                        if event["type"] == "session_meta":
+                            if not session_verified:
+                                if key(item.get("id")) != thread:
+                                    break
+                                session_verified = True
+                            continue
+                        if not session_verified or event["type"] != "response_item":
+                            continue
+                        if note_source == "subagent":
+                            if subagent_reply_key(thread, event["timestamp"], line_number) == call:
+                                if message := subagent_reply(item):
+                                    return protected_excerpt(message)
                             continue
                         if note_source == "public":
                             note = public_note(item)

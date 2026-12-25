@@ -17,7 +17,7 @@ test("El nodo usa el modelo del instante reproducido y nunca el título", () => 
   assert.equal(model(r, 6), "first");
   assert.equal(model(r), "last");
 });
-const { exchanges, publicNotes } = await import("./graph.js");
+const { exchanges, messageTimeline, publicNotes } = await import("./graph.js");
 
 const root = {
   id: "chat",
@@ -81,6 +81,38 @@ test("Las notas visibles mantienen autor y destinatario sin imitar intercambios"
   assert.equal(note.call, "note");
   assert.equal(exchanges([publisher, child], 5).length, 0);
   assert.equal(publicNotes([publisher, child, { ...child, id: "another" }], 5)[0].target, null);
+});
+
+test("Mensajes muestra primero lo más reciente de la relación seleccionada", () => {
+  const parent = {
+    ...root,
+    messages: [
+      [3, "spawn_agent", sub.address, sub.id, "returned", 4, "spawn", "opaque"],
+      [12, "followup_task", sub.address, sub.id, "returned", 13, "followup", "opaque"],
+    ],
+    publicNotes: [[2, "Encargo", "review", "note"]],
+  };
+  const child = {
+    ...sub,
+    start: 4,
+    task: "review",
+    messages: [],
+    subagentReplies: [[7, "initial-reply"], [16, "followup-reply"]],
+  };
+  const unrelated = { ...leaf, subagentReplies: [[8, "nested-reply"]] };
+  const nodes = [parent, unrelated, child];
+  const calls = exchanges(nodes, 20);
+  const visible = messageTimeline(nodes, calls, parent, "chat/first", 20);
+  assert.deepEqual(visible.map(({ kind, time, call }) => [kind, time, call]), [
+    ["reply", 16, "followup-reply"],
+    ["exchange", 12, "followup"],
+    ["reply", 7, "initial-reply"],
+    ["exchange", 3, "spawn"],
+    ["note", 2, "note"],
+  ]);
+  assert.equal(visible[2].source, child);
+  assert.deepEqual(messageTimeline(nodes, calls, parent, "", 20), visible);
+  assert.deepEqual(messageTimeline(nodes, exchanges(nodes, 11), parent, "", 11), visible.slice(2));
 });
 test("Un extracto del hook se asocia a la llamada exacta y conserva el estado nativo", () => {
   const original = [16, "send_message", leaf.address, "", "returned", 18, "fixture-call", "opaque"];
