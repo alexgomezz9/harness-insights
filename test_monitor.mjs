@@ -17,7 +17,7 @@ test("El nodo usa el modelo del instante reproducido y nunca el título", () => 
   assert.equal(model(r, 6), "first");
   assert.equal(model(r), "last");
 });
-const { exchanges } = await import("./graph.js");
+const { exchanges, publicNotes } = await import("./graph.js");
 
 const root = {
   id: "chat",
@@ -68,6 +68,28 @@ test("La reproducción respeta el instante de solicitud y de respuesta", () => {
 test("Sin resolución única no se inventa el destinatario", () => {
   const duplicate = { ...leaf, id: "another" };
   assert.equal(exchanges([...rows, duplicate], 18)[0].to, null);
+});
+test("Las notas visibles mantienen autor y destinatario sin imitar intercambios", () => {
+  const publisher = { ...root, publicNotes: [[2, "Encargo", "review", "note"]] };
+  const child = { ...sub, task: "review", start: 5 };
+  assert.deepEqual(publicNotes([publisher, child], 1), []);
+  assert.equal(publicNotes([publisher, child], 4)[0].target, null);
+  const [note] = publicNotes([publisher, child], 5);
+  assert.equal(note.source, publisher);
+  assert.equal(note.target, child);
+  assert.equal(note.key, "chat/first");
+  assert.equal(note.call, "note");
+  assert.equal(exchanges([publisher, child], 5).length, 0);
+  assert.equal(publicNotes([publisher, child, { ...child, id: "another" }], 5)[0].target, null);
+});
+test("Un extracto del hook se asocia a la llamada exacta y conserva el estado nativo", () => {
+  const original = [16, "send_message", leaf.address, "", "returned", 18, "fixture-call", "opaque"];
+  const other = [17, "send_message", leaf.address, "", "returned", 19, "other-call", "opaque"];
+  const child = { ...sub, messages: [original, other], hookCalls: ["fixture-call"] };
+  const [withoutHook, withHook] = exchanges([root, child, leaf], 19);
+  assert.equal(withoutHook.hookExcerpt, false);
+  assert.equal(withHook.hookExcerpt, true);
+  assert.equal(withHook.textStatus, "opaque");
 });
 test("El encargo inicial se enlaza aunque el hijo arranque después", () => {
   const [stamp, result] = [3, 5];

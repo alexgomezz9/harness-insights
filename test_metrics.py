@@ -199,6 +199,40 @@ class TestMetrics(unittest.TestCase):
         with self.assertRaises(ValueError):
             excerpt(row["id"], message[6], self.root, self.db)
 
+    def test_only_explicit_public_commentary_has_an_indexed_note(self):
+        examples = [
+            ("Encargo", "para", "Check the sample.\npassword=fixture", "Check the sample.\n[línea protegida]"),
+            ("Seguimiento", "para", "Confirm the total.", "Confirm the total."),
+            ("Resultado", "de", "The fixture passed.", "The fixture passed."),
+        ]
+        for stage, preposition, body, _ in examples:
+            self.add("response_item", type="message", role="assistant", phase="commentary",
+                     content=[dict(type="output_text", text=f"**{stage} {preposition} review**  \n{body}")])
+        rejected = "**Encargo para review**\nUnindexed example."
+        for item, role, phase, part, text in [
+            ("message", "assistant", "final_answer", "output_text", rejected),
+            ("message", "assistant", None, "output_text", rejected),
+            ("message", "user", "commentary", "output_text", rejected),
+            ("message", "assistant", "commentary", "input_text", rejected),
+            ("reasoning", "assistant", "commentary", "output_text", rejected),
+            ("message", "assistant", "commentary", "output_text", "A different first line.\n" + rejected),
+        ]:
+            self.add("response_item", type=item, role=role, phase=phase, content=[dict(type=part, text=text)])
+        row = self.get()["rows"][0]
+        self.assertEqual(row["messages"], [])
+        self.assertEqual([(n[1], n[2]) for n in row["publicNotes"]],
+                         [(stage, "review") for stage, *_ in examples])
+        ids = [note[3] for note in row["publicNotes"]]
+        self.assertEqual(len(set(ids)), len(examples))
+        store = self.db.read_bytes()
+        for (_, _, body, expected), note_id in zip(examples, ids):
+            self.assertNotIn(body.splitlines()[0], json.dumps(row))
+            self.assertNotIn(body.splitlines()[0].encode(), store)
+            self.assertEqual(excerpt(row["id"], note_id, self.root, self.db), expected)
+        self.assertNotIn(b"Unindexed example.", store)
+        with self.assertRaises(ValueError):
+            excerpt("0" * 16, ids[0], self.root, self.db)
+
     def test_graph_uses_own_events_and_hides_message_bodies(self):
         self.add("response_item", type="function_call", name="spawn_agent", call_id="s",
                  arguments=json.dumps(dict(task_name="review", agent_type="reviewer")))

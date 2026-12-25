@@ -43,6 +43,9 @@ AWAITED_MCP = re.compile(
 SAFE = re.compile(r"[\w.@+-]{1,100}")
 COLLABORATION_TEXT = {"spawn_agent", "send_message", "followup_task"}
 OPAQUE_MESSAGE = re.compile(r"[A-Za-z0-9_+/-]{128,}={0,2}")
+PUBLIC_NOTE_HEADER = re.compile(
+    r"\*\*(?:(Encargo|Seguimiento) para |(Resultado) de )([A-Za-z0-9][A-Za-z0-9._-]{0,47})\*\*"
+)
 PRICES = json.loads((Path(__file__).parent / "vendor/pricing.json").read_text())[
     "models"
 ]
@@ -144,6 +147,28 @@ def collaboration_text_status(message):
     return "opaque" if OPAQUE_MESSAGE.fullmatch(message.strip()) else "readable"
 
 
+def public_note(item):
+    """Recognize the explicit marker only in user-visible Codex commentary."""
+    if (item.get("type") != "message" or item.get("role") != "assistant"
+            or item.get("phase") != "commentary"):
+        return None
+    content = item.get("content")
+    if not isinstance(content, list) or not all(
+        isinstance(part, dict) and part.get("type") == "output_text"
+        and isinstance(part.get("text"), str) for part in content
+    ):
+        return None
+    heading, _, body = "".join(part["text"] for part in content).partition("\n")
+    match = PUBLIC_NOTE_HEADER.fullmatch(heading.rstrip(" \t\r"))
+    if match and label(match[3], "") and collaboration_text_status(body) == "readable":
+        return match[1] or match[2], match[3], body.strip()
+    return None
+
+
+def public_note_key(thread, timestamp, line_number, kind, task):
+    return key(("public-note", thread, timestamp, line_number, kind, task))
+
+
 class Session:
     def __init__(self, agent, identifier):
         self.agent = agent
@@ -153,6 +178,7 @@ class Session:
         self.agent_role = ""
         self.address = "/root"
         self.messages = []
+        self.public_notes = []
         self.exchanges = {}
         self.task_name = self.nickname = ""
         self.spawns = {}
@@ -407,7 +433,7 @@ class Session:
             user_text.append(text)
         self.human(" ".join(user_text))
 
-    def codex(self, d):
+    def codex(self, d, line_number=None):
         p = d["payload"]
         kind, t = d["type"], p.get("type")
         if kind == "turn_context":
@@ -473,6 +499,10 @@ class Session:
         elif kind == "response_item":
             if t == "message" and p.get("role") == "user":
                 self.codex_user_message(p)
+            if line_number is not None and (note := public_note(p)):
+                stage, task, _ = note
+                identity = public_note_key(key(self.id), d["timestamp"], line_number, stage, task)
+                self.public_notes.append([self.time, stage, task, identity])
             if t in ("function_call", "custom_tool_call"):
                 self.call(
                     p.get("call_id"),
@@ -576,6 +606,7 @@ class Session:
             efforts=self.efforts,
             address=key(self.address),
             messages=self.messages,
+            publicNotes=self.public_notes,
             spawns=self.spawns,
             kind=self.kind,
             day=day_key(start),
@@ -619,7 +650,7 @@ def parse(path, agent, available=()):
     context = first_turn = None
     floor = 0
     with path.open("rb") as stream:
-        for line in stream:
+        for line_number, line in enumerate(stream):
             try:
                 d = json.loads(line)
                 if not isinstance(d, dict):
@@ -685,7 +716,7 @@ def parse(path, agent, available=()):
                     if session.time < floor:
                         session.count["grouped"] = 1
                         session.time = floor
-                    session.codex(d)
+                    session.codex(d, line_number if meta else None)
                 else:
                     if d.get("uuid") in seen:
                         continue

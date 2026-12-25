@@ -102,9 +102,22 @@ export function exchanges(nodes, t) {
         outcome: m[5] != null && m[5] <= t ? m[4] : "pending",
         call: m[6],
         textStatus: m[7],
+        hookExcerpt: from.hookCalls?.includes(m[6]) ?? false,
         key: to ? keyFor(from, to) : "",
       });
     }
+  return list.sort((a, b) => b.time - a.time);
+}
+export function publicNotes(nodes, t) {
+  const list = [];
+  for (const source of nodes) {
+    for (const [time, stage, task, call] of source.publicNotes || []) {
+      if (time > t) continue;
+      const candidates = nodes.filter((n) => n.parent === source.id && n.task === task && n.start <= t);
+      const target = candidates.length === 1 ? candidates[0] : null;
+      list.push({ source, target, time, stage, task, call, key: target ? keyFor(source, target) : "" });
+    }
+  }
   return list.sort((a, b) => b.time - a.time);
 }
 export function stopPlayback() {
@@ -214,6 +227,7 @@ export function graph(rows, esc, compact) {
         ...n.timeline.map((e) => e[0]),
         ...(n.modelHistory || []).map((e) => e[0]),
         ...n.messages.map((m) => m[5]).filter(Boolean),
+        ...(n.publicNotes || []).map(([time]) => time),
         n.end,
       ]),
     ),
@@ -273,6 +287,9 @@ export function graph(rows, esc, compact) {
     const msgs = pair
       ? all.filter((m) => m.key === pair)
       : all.filter((m) => m.from === n || m.to === n);
+    const notes = publicNotes(nodes, t).filter((note) =>
+      pair ? note.key === pair : note.source === n || note.target === n,
+    );
     const recentEvents = n.timeline.filter((e) => e[0] <= t).reverse();
     const peers = pair
       ? pair.split("/").map((k) => nodes.find((x) => x.id === k))
@@ -285,7 +302,7 @@ export function graph(rows, esc, compact) {
     <h2>${esc(n.role === "principal" ? model(n, t) : label(n))}</h2><code>${esc(n.role==="principal" ? spec(n,t).split(" · ")[1]||"" : spec(n,t))+" · "}${compact(n.totals[4])} tokens totales</code>
     ${parent ? `<div class="parent">Delegado por ${go(parent)}${n.nickname ? " · " + esc(n.nickname) : ""}</div>` : ""}
     <p>${n.role === "principal" ? "Es el agente al que escribes. Cada rama es una tarea que ha delegado." : esc(provenance(n))}</p>`;
-    const tabs = `<div class="modes"><button data-mode="activity" aria-pressed="${mode === "activity"}">Actividad</button><button data-mode="messages" aria-pressed="${mode === "messages"}">Mensajes · ${msgs.length}</button></div>`;
+    const tabs = `<div class="modes"><button data-mode="activity" aria-pressed="${mode === "activity"}">Actividad</button><button data-mode="messages" aria-pressed="${mode === "messages"}">Mensajes · ${msgs.length + notes.length}</button></div>`;
     const activity =
       recentEvents
         .slice(0, 70)
@@ -294,11 +311,15 @@ export function graph(rows, esc, compact) {
             `<div class="trace"><code title="${stamp(time)}">${clock(time)}</code><span>${esc(action(name))}${action(name) !== name ? "<small>" + esc(name) + "</small>" : ""}</span></div>`,
         )
         .join("") || "<p>Sin acciones en este instante.</p>";
+    const excerptButton = (thread, call, text) =>
+      `<details class="excerpt" data-thread="${thread}" data-call="${call}"><summary>${text}</summary><div></div></details>`;
     const preview = (m) => {
-      if (m.textStatus === "opaque") return "<small>Texto no disponible en la traza de Codex.</small>";
-      if (m.textStatus !== "readable") return "";
       const verb = m.name === "spawn_agent" ? "Leer encargo" : "Leer mensaje";
-      return `<details class="excerpt" data-thread="${m.from.id}" data-call="${m.call}"><summary>${verb}</summary><div></div></details>`;
+      if (m.textStatus === "readable") return excerptButton(m.from.id, m.call, verb);
+      if (m.hookExcerpt) return "<small>Texto proporcionado por el hook de Codex</small>" +
+        excerptButton(m.from.id, m.call, verb);
+      if (m.textStatus === "opaque") return "<small>Texto no disponible en la traza de Codex.</small>";
+      return "";
     };
     const communications =
       msgs
@@ -306,7 +327,16 @@ export function graph(rows, esc, compact) {
           (m) =>
             `<div class="exchange"><div>${go(m.from)} → ${go(m.to)}</div><b>${typesOfCall[m.name]}</b> · ${m.outcome === "error" ? "Fallo" : m.outcome === "returned" ? "Con respuesta" : "Sin respuesta registrada"}<small>${stamp(m.time)} · ${m.name}</small>${preview(m)}</div>`,
         )
-        .join("") || "<p>Sin comunicaciones en este instante.</p>";
+        .join("");
+    const published = notes.length
+      ? "<h3>Publicado en el chat</h3>" + notes.map((note) => {
+          const heading = note.stage + (note.stage === "Resultado" ? " de " : " para ") + note.task;
+          return `<div class="exchange"><b>${esc(heading)}</b><small>${stamp(note.time)} · ${esc(short(note.source))}</small>${excerptButton(note.source.id, note.call, "Leer nota del chat")}</div>`;
+        }).join("")
+      : "";
+    const messages = (communications
+      ? "<p>Respuesta de la herramienta. La lectura del destinatario no está confirmada.</p>" + communications
+      : "") + published;
     const side = get("agentDetail"),
       old = side.scrollTop;
     const selection = focus + pair + mode;
@@ -317,10 +347,7 @@ export function graph(rows, esc, compact) {
       (n.counts.grouped || msgs.some((m) => m.from.counts.grouped)
         ? '<p class="note">Algunas horas están agrupadas en el registro original.</p>'
         : "") +
-      (mode === "messages"
-        ? "<p>Respuesta de la herramienta. La lectura del destinatario no está confirmada.</p>" +
-          communications
-        : activity);
+      (mode === "messages" ? messages || "<p>Sin comunicaciones en este instante.</p>" : activity);
     side.scrollTop = selection === lastSelection ? old : 0;
     lastSelection = selection;
   }

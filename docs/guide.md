@@ -20,7 +20,38 @@ Abre [Agentes](http://127.0.0.1:18741/#5). Al entrar se prioriza el chat con act
 
 - Pulsa **Ampliar** para ocupar la ventana. Esc vuelve a la vista normal. El porcentaje encaja todo el mapa y la mira centra tu chat. Arrastra el fondo, usa los signos de zoom y pliega o despliega una rama con el número de tareas de su tarjeta.
 - La línea continua muestra la relación de origen. La línea discontinua une agentes que se han comunicado entre sí. Las cifras verdes abren mensajes y órdenes en ambas direcciones con su hora y estado. Una respuesta de la herramienta no acredita que el agente leyera el mensaje. Los destinos ambiguos figuran fuera del mapa. Un vínculo de origen no demuestra que otro agente estuviera bloqueado esperando un resultado.
-- En **Mensajes**, pulsa **Leer encargo** o **Leer mensaje** cuando Codex haya guardado texto legible. El panel solicita un extracto local de hasta 4.000 caracteres. El filtro enmascara identificadores, direcciones y enlaces, y oculta las líneas con indicios de credenciales. Si la traza solo contiene un bloque opaco, verás el intercambio y el aviso **Texto no disponible en la traza de Codex**. Cierra el extracto para reanudar el seguimiento en directo.
+- En **Mensajes**, pulsa **Leer encargo** o **Leer mensaje** cuando Codex haya guardado texto legible. También puedes abrir **Publicado en el chat** para consultar notas de delegación explícitas. El panel solicita un extracto local de hasta 4.000 caracteres y aplica el filtro de valores sensibles. Cierra el extracto para reanudar el seguimiento en directo.
+
+### Registrar delegaciones futuras
+
+Para registrar encargos, seguimientos y resultados en **Publicado en el chat**, puedes añadir una instrucción global en el [`AGENTS.md` de tu perfil de Codex](https://learn.chatgpt.com/docs/agent-configuration/agents-md). Pide a Codex que use estos encabezados en el primer renglón de mensajes de progreso independientes y coloque el cuerpo debajo.
+
+- `**Encargo para <tarea>**` antes de lanzar el subagente.
+- `**Seguimiento para <tarea>**` antes de enviar nuevas instrucciones.
+- `**Resultado de <tarea>**` al recibir una respuesta relevante.
+
+Sustituye `<tarea>` por el nombre corto exacto que usó Codex al delegar. Los extractos se recuperan al pulsar **Leer nota del chat**.
+
+Si ejecutas Harness desde una copia del código, puedes registrar texto adicional con el [hook oficial `PreToolUse` de Codex](https://learn.chatgpt.com/docs/hooks). Añade un grupo como este a `hooks.json` del perfil activo de Codex y ajusta las rutas absolutas y el ejecutable de Python.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(spawn_agent|Agent|followup_task|send_message)$",
+        "hooks": [{
+          "type": "command",
+          "command": "python3 -s -B /ruta/a/harness-insights/delegation_hook.py --output /ruta/al/perfil/harness-insights/agent-dispatches.jsonl",
+          "timeout": 3
+        }]
+      }
+    ]
+  }
+}
+```
+
+Revisa y marca como confiable esa definición en **Configuración → Hooks** o con `/hooks` en el CLI. El archivo de salida va dentro del perfil que Harness tiene configurado como fuente. El visor identifica los extractos del hook cuando coinciden con la sesión, la llamada y la herramienta. La cobertura depende de qué argumentos entrega legibles tu versión de Codex.
 - ▶ reproduce eventos. Las flechas avanzan de uno en uno. La barra selecciona un instante y **Volver al directo** recupera los datos actuales. El estado Reciente significa que se observó actividad en los últimos 120 segundos sin cierre posterior. Turno cerrado e Interrumpido provienen de eventos explícitos. El silencio no demuestra que el proceso haya terminado.
 - En Resumen, Sesiones y Agentes se consultan cambios de archivos cada 4 segundos mientras el panel está visible y libre de interacciones que requieren una pausa. El tiempo de lectura y la escritura de Codex añaden latencia. Las demás vistas se actualizan cada dos minutos si están visibles e inactivas. Con **Actualizar** se fuerza la consulta.
 

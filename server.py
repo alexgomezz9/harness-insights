@@ -23,12 +23,15 @@ from metrics import (
     key,
     label,
     parse,
+    public_note,
+    public_note_key,
 )
 from codex_account import CodexAccount
+from delegation_hook import dispatch_path, protected_excerpt, read_dispatches
 from quota import capture_claude, is_active, load_claude, widget_activity
 
 ROOT = Path(__file__).resolve().parent
-INDEX_VERSION = "daily-activity-v1"
+INDEX_VERSION = "delegation-notes-v1"
 PORT = 18741
 LOOPBACK = "127.0.0.1"
 LOCK = threading.Lock()
@@ -239,6 +242,12 @@ def sources(profiles):
         yield "Claude Code", root / "projects"
 
 
+def trace_files(agent, root):
+    yield from root.rglob("*.jsonl")
+    if agent == "Codex" and root.as_posix().lower().startswith(("//wsl.localhost/", "//wsl$/")):
+        yield from root.rglob("rollout-*.jsonl.zst")
+
+
 def pulse(profiles, settings):
     # Read file metadata only. The client requests a snapshot only on change.
     stamps = []
@@ -249,12 +258,16 @@ def pulse(profiles, settings):
         except FileNotFoundError:
             pass
     mark(settings)
-    for _, root in sources(profiles):
-        for path in root.rglob("*.jsonl"):
+    for agent, root in sources(profiles):
+        for path in trace_files(agent, root):
             if not path.is_symlink():
                 mark(path)
     for profile in profiles["Codex"]:
         mark(profile / "session_index.jsonl")
+        try:
+            mark(dispatch_path(profile))
+        except OSError:
+            pass
     return key((INDEX_VERSION, sorted(stamps)))
 
 
@@ -269,7 +282,7 @@ def collect(home, db, settings):
     found = set()
     changed = 0
     for agent, root in sources(profiles):
-        for path in root.rglob("*.jsonl"):
+        for path in trace_files(agent, root):
             if path.is_symlink() or (
                 agent == "Codex" and not path.name.startswith("rollout-")
             ):
@@ -329,7 +342,15 @@ def collect(home, db, settings):
     titles = {}
     for profile in reversed(profiles["Codex"]):
         titles.update(chat_names(profile, warnings))
+    dispatches = {key(str(profile)): read_dispatches(profile) for profile in profiles["Codex"]}
     for row in sessions.values():
+        if row["agent"] == "Codex" and row["messages"]:
+            available_calls = dispatches.get(row.get("codexProfile"), {})
+            row["hookCalls"] = [
+                call[6] for call in row["messages"]
+                if len(call) > 7 and call[7] != "readable"
+                and (row["id"], call[6], call[1]) in available_calls
+            ]
         if row["agent"] == "Codex" and row["role"] == "principal":
             row["title"] = titles.get(row["id"], "")
         if row["role"] != "subagente":
@@ -372,59 +393,65 @@ def collect(home, db, settings):
     )
 
 
-PROTECTED_LINE = re.compile(
-    r"\b(?:authorization|bearer\s|password|passwd|secret|contraseña|api[_-]?key|"
-    r"token\s*[:=]|private key)",
-    re.I,
-)
-PROTECTED_VALUE = re.compile(
-    r"https?://[^\s<>\"']+|\S+@\S+|(?:sk-|ghp_|github_pat_)[\w-]+|[\w-]{36,}|\d{8,}",
-    re.I,
-)
-EXCERPT_LIMIT = 4000
-
-
-def protected_excerpt(message):
-    parts = [
-        "[línea protegida]" if PROTECTED_LINE.search(line)
-        else PROTECTED_VALUE.sub("[dato protegido]", line)
-        for line in message.splitlines()
-    ]
-    text = "\n".join(parts)
-    return text[:EXCERPT_LIMIT] + ("…" if len(text) > EXCERPT_LIMIT else "")
-
-
 def excerpt(thread, call, home=USER_ROOT, path=DB):
-    """Fetch one indexed collaboration message only after an explicit local request."""
+    """Fetch one indexed message or public note on explicit local request."""
     if not all(re.fullmatch(r"[a-f0-9]{16}", part) for part in (thread, call)):
         raise ValueError()
-    allowed = set()
+    allowed = {}
+    hook_candidates = set()
     with closing(sqlite3.connect(path, timeout=5)) as db:
         for source, body in db.execute("SELECT source,body FROM files WHERE body IS NOT NULL"):
             row = json.loads(body)
-            if row["agent"] == "Codex" and row["id"] == thread and any(
+            if row["agent"] != "Codex" or row["id"] != thread:
+                continue
+            if any(note[3] == call for note in row.get("publicNotes", ())):
+                allowed[source] = "public"
+            elif any(
                 len(m) > 7 and m[6] == call and m[7] == "readable" and m[1] in COLLABORATION_TEXT
                 for m in row["messages"]
             ):
-                allowed.add(source)
+                allowed[source] = "native"
+            else:
+                hook_candidates.update(
+                    (row.get("codexProfile"), m[1]) for m in row["messages"]
+                    if len(m) > 7 and m[6] == call and m[1] in COLLABORATION_TEXT
+                )
+    profiles = trace_profiles(home, path.with_name("sources.json"), [])
     if not allowed:
+        for profile in profiles["Codex"]:
+            candidates = [tool for identifier, tool in hook_candidates if identifier == key(str(profile))]
+            if not candidates:
+                continue
+            dispatches = read_dispatches(profile)
+            for tool in candidates:
+                if text := dispatches.get((thread, call, tool)):
+                    return protected_excerpt(text)
         raise ValueError()
-    for agent, root in sources(trace_profiles(home, path.with_name("sources.json"), [])):
+    for agent, root in sources(profiles):
         if agent != "Codex":
             continue
         for file in root.rglob("rollout-*.jsonl"):
-            if (key(str(file)) not in allowed or file.is_symlink()
-                    or not file.resolve().is_relative_to(root.resolve())):
+            note_source = allowed.get(key(str(file)))
+            if (not note_source
+                    or file.is_symlink() or not file.resolve().is_relative_to(root.resolve())):
                 continue
             with file.open("rb") as stream:
-                for line in stream:
+                for line_number, line in enumerate(stream):
                     try:
                         event = json.loads(line)
                         item = event["payload"]
                         if event["type"] == "session_meta" and key(item.get("id")) != thread:
                             break
-                        if (event["type"] != "response_item"
-                                or item.get("type") not in ("function_call", "custom_tool_call")
+                        if event["type"] != "response_item":
+                            continue
+                        if note_source == "public":
+                            note = public_note(item)
+                            if note:
+                                stage, task, message = note
+                                if public_note_key(thread, event["timestamp"], line_number, stage, task) == call:
+                                    return protected_excerpt(message)
+                            continue
+                        if (item.get("type") not in ("function_call", "custom_tool_call")
                                 or item.get("name") not in COLLABORATION_TEXT
                                 or key(item.get("call_id")) != call):
                             continue

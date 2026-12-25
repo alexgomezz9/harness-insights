@@ -50,7 +50,7 @@ If port 18741 is occupied, append `--port 18742` to the Python command and open 
 |---|---|
 | **Resumen** | See today's activity by default, or use **Filtros** to compare earlier dates. |
 | **Sesiones** | Find a task by title, project, or model. Inspect its tools and mark the outcome. |
-| **Agentes** | Follow delegation live or replay the timeline. Codex exposes more detail for roles, models and messages. |
+| **Agentes** | Follow delegation live or replay the timeline. Open readable extracts and notes published in the main chat. |
 | **Arquitectura · Capacidades** | Explore your local setup and see where skills and tools left evidence of use. |
 | **Consumo · Evaluación** | Compare token use, review totals, and compare accepted outcomes across a setup change. |
 
@@ -116,7 +116,7 @@ If a session seems missing, choose **Sesiones → Filtros → Todo el historial*
 
 ## Keep your own data
 
-The server listens on loopback. It reads local traces and stores metrics, project and task labels, and your reviews in local SQLite. The Codex agent map lists exchanges and can show an excerpt when the local trace contains readable message text. The dashboard uses no API key or remote telemetry. Keep raw JSONL, local databases, CSVs and screenshots with real client data out of issues and pull requests.
+The server listens on loopback. It reads local traces and stores metrics, project and task labels, and your reviews in local SQLite. The Codex agent map opens readable excerpts on request from local traces, explicitly published notes, and matching results from an optional official hook. The dashboard uses no API key or remote telemetry. Keep raw JSONL, local databases, CSVs and screenshots with real client data out of issues and pull requests. [Delegation notes and hook setup](docs/guide.md#registrar-delegaciones-futuras)
 
 Token totals come from recorded usage. API costs use a static reference where a matching rate exists. In **Evaluación**, use your review to decide whether a change improved the work.
 
