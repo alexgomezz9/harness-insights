@@ -112,6 +112,8 @@ Accounts can share a profile. The dashboard reads every compatible local trace i
 
 Use absolute paths or paths starting with `~/`. On Windows you can use forward slashes, for example `C:/Profiles/codex-work`. Point each entry at the profile folder containing `sessions` or `projects`. The app deduplicates copies of the same session ID. It can index cloud or remote sessions once compatible JSONL files are accessible locally.
 
+For `.jsonl.zst` rollouts on a configured WSL share, make `zstd` available on the dashboard's `PATH` or set `HARNESS_INSIGHTS_ZSTD` to the executable's path before starting the dashboard.
+
 If a session seems missing, choose **Sesiones → Filtros → Todo el historial**, clear the search box and turn off **Con actividad** if selected. Hit **Actualizar**. The date range uses days with recorded activity, including activity in sessions that started earlier.
 
 ## Keep your own data

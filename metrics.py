@@ -7,6 +7,7 @@ import json
 from quota import account_scope, codex_reading
 from pathlib import Path
 import re
+from trace_io import trace_lines
 from vendor.audit import (
     utc,
     role_for,
@@ -127,8 +128,9 @@ def usage_cost(models):
     return sum(costs) if costs and None not in costs else None
 
 
-def normalize_counts(counts, primary):
-    counts["human"] = max(counts["human"], counts.pop("legacyHuman", 0)) if primary else 0
+def normalize_counts(counts, primary, human_source):
+    counts["human"] = counts[human_source] if primary else 0
+    counts.pop("legacyHuman", None)
     counts["compact"] = max(counts["compact"], counts.pop("context_compacted", 0))
 
 
@@ -561,7 +563,10 @@ class Session:
         if not self.times:
             return None
         primary = self.role == "principal"
-        normalize_counts(self.count, primary)
+        # Codex can mirror a prompt in both streams, even across a day boundary.
+        # Select the more complete stream once, preferring native messages on ties.
+        human_source = "legacyHuman" if self.count["legacyHuman"] > self.count["human"] else "human"
+        normalize_counts(self.count, primary, human_source)
         data = list(self.records.values()) or self.legacy
         models = {}
         for stamp, name, amounts, writes in data:
@@ -571,7 +576,7 @@ class Session:
         tools, skills, days = defaultdict(Counter), defaultdict(set), {}
         seen_human = False
         for day, bucket in sorted(self.days.items()):
-            normalize_counts(bucket["counts"], primary)
+            normalize_counts(bucket["counts"], primary, human_source)
             humans = bucket["counts"]["human"]
             bucket["followups"] = humans - int(bool(humans) and not seen_human)
             seen_human |= bool(humans)
@@ -629,7 +634,7 @@ class Session:
 
 def first_own_turn(path, identity):
     """Some migrated rollouts wrap the copied parent history in a synthetic turn."""
-    with path.open("rb") as stream:
+    with trace_lines(path) as stream:
         for line in stream:
             if b"token_usage_record" not in line:
                 continue
@@ -643,13 +648,14 @@ def first_own_turn(path, identity):
 
 
 def parse(path, agent, available=()):
-    session = Session(agent, path.stem)
+    name = path.with_suffix("").stem if path.suffix == ".zst" else path.stem
+    session = Session(agent, name)
     session.available = set(available)
     seen = set()
     meta = False
     context = first_turn = None
     floor = 0
-    with path.open("rb") as stream:
+    with trace_lines(path) as stream:
         for line_number, line in enumerate(stream):
             try:
                 d = json.loads(line)
@@ -667,7 +673,7 @@ def parse(path, agent, available=()):
                         if meta:
                             continue
                         meta = True
-                        session.id = p.get("id") or path.stem
+                        session.id = p.get("id") or name
                         session.address = str(p.get("agent_path") or "/root")
                         role = role_for(p.get("source"))
                         source = p.get("source")

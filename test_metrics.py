@@ -161,6 +161,37 @@ class TestMetrics(unittest.TestCase):
         self.assertEqual(second["tools"], {"fixture_tool": {"calls": 1}})
         self.assertEqual(second["followups"], 1)
 
+    def test_mirrored_human_message_across_midnight_is_counted_once(self):
+        self.path.write_text("")
+        before = datetime(2026, 1, 1, 23, 59, 59).astimezone().isoformat()
+        after = datetime(2026, 1, 2, 0, 0, 1).astimezone().isoformat()
+        self.add("session_meta", stamp=before, id="one", source="cli")
+        self.add("response_item", stamp=before, type="message", role="user",
+                 content=[dict(text="Review the example.")])
+        self.add("event_msg", stamp=after, type="user_message", message="Review the example.")
+
+        row = self.get()["rows"][0]
+        self.assertEqual(row["counts"]["human"], 1)
+        first, second = row["daily"].values()
+        self.assertEqual((first["counts"]["human"], second["counts"]["human"]), (1, 0))
+        self.assertEqual((first["followups"], second["followups"]), (0, 0))
+
+    def test_daily_counts_keep_the_more_complete_legacy_message_stream(self):
+        self.path.write_text("")
+        before = datetime(2026, 1, 1, 23, 55).astimezone().isoformat()
+        after = datetime(2026, 1, 2, 0, 5).astimezone().isoformat()
+        self.add("session_meta", stamp=before, id="one", source="cli")
+        self.add("event_msg", stamp=before, type="user_message", message="Start the example.")
+        self.add("event_msg", stamp=after, type="user_message", message="Continue the example.")
+        self.add("response_item", stamp=after, type="message", role="user",
+                 content=[dict(text="Continue the example.")])
+
+        row = self.get()["rows"][0]
+        self.assertEqual(row["counts"]["human"], 2)
+        first, second = row["daily"].values()
+        self.assertEqual((first["counts"]["human"], second["counts"]["human"]), (1, 1))
+        self.assertEqual((first["followups"], second["followups"]), (0, 1))
+
     def test_excerpt_only_for_indexed_message(self):
         self.add("response_item", type="function_call", call_id="to1", name="send_message",
                  arguments=json.dumps(dict(target="child", message="PRIVATE_TEST\npassword=fake")))

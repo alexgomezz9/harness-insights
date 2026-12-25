@@ -29,9 +29,10 @@ from metrics import (
 from codex_account import CodexAccount
 from delegation_hook import dispatch_path, protected_excerpt, read_dispatches
 from quota import capture_claude, is_active, load_claude, widget_activity
+from trace_io import trace_lines
 
 ROOT = Path(__file__).resolve().parent
-INDEX_VERSION = "delegation-notes-v1"
+INDEX_VERSION = "delegation-notes-v2"
 PORT = 18741
 LOOPBACK = "127.0.0.1"
 LOCK = threading.Lock()
@@ -430,12 +431,12 @@ def excerpt(thread, call, home=USER_ROOT, path=DB):
     for agent, root in sources(profiles):
         if agent != "Codex":
             continue
-        for file in root.rglob("rollout-*.jsonl"):
+        for file in trace_files(agent, root):
             note_source = allowed.get(key(str(file)))
-            if (not note_source
+            if (not note_source or not file.name.startswith("rollout-")
                     or file.is_symlink() or not file.resolve().is_relative_to(root.resolve())):
                 continue
-            with file.open("rb") as stream:
+            with trace_lines(file) as stream:
                 for line_number, line in enumerate(stream):
                     try:
                         event = json.loads(line)
