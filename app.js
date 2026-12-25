@@ -10,6 +10,12 @@ import {
   provenance,
 } from "./graph.js";
 import { architecture } from "./architecture.js";
+import {
+  activityDays,
+  isSingleMessageSession,
+  periodBounds,
+  sessionInPeriod,
+} from "./period.js";
 import { detectDailyAnomalies } from "./vendor/anomaly.mjs";
 const $ = (selector) => document.querySelector(selector);
 const esc = (s) =>
@@ -91,10 +97,13 @@ const tabs = [
   "Arquitectura",
 ];
 const filterKeys = ["project", "agent", "model", "kind"];
+const liveTabs = [0, 1, 2, 3, 5];
+const periodNames = { today: "Hoy", yesterday: "Ayer", week: "Esta semana", all: "Todo el historial" };
 let data,
   rows = [],
   tab = 0,
   metric = "Tokens",
+  period = "today",
   loading = false;
 
 const icon = (name) =>
@@ -144,17 +153,40 @@ $("#toggle").onclick = () => {
   const open = $("#filters").classList.toggle("open");
   $("#toggle").setAttribute("aria-expanded", String(open));
 };
+
+function syncPeriod() {
+  if (!period) return false;
+  const [from, to] = periodBounds(period);
+  const changed = $("#from").value !== from || $("#to").value !== to;
+  $("#from").value = from;
+  $("#to").value = to;
+  return changed;
+}
+
+syncPeriod();
+
+$(".periods").onclick = (e) => {
+  const button = e.target.closest("[data-period]");
+  if (!button) return;
+  period = button.dataset.period;
+  syncPeriod();
+  render();
+};
+
 function dateHint() {
-  const current = ["from", "to", ...filterKeys].filter((k) => $("#" + k).value);
+  const from = $("#from").value, to = $("#to").value;
+  const current = filterKeys.filter((k) => $("#" + k).value);
+  const dateFilter = period === "today" || period === "all" ? 0 : Number(!!(from || to));
+  const count = current.length + dateFilter;
+  const dates = from === to ? from : [from, to].filter(Boolean).join(" — ");
+  const active = [periodNames[period], dates, ...current.map((k) => $("#" + k).value)].filter(Boolean);
   $("#toggle").innerHTML =
     icon("sliders-horizontal") +
     " Filtros" +
-    (current.length ? " · " + current.length : "");
-  const dayList = unique(rows.map((r) => r.day));
-  const active = current.map((k) => esc($("#" + k).value)).join(" / ");
-  const interval = dayList.length
-    ? shortDate(dayList[0]) + " — " + shortDate(dayList.at(-1))
-    : "";
+    (count ? " · " + count : "");
+  document.querySelectorAll("[data-period]").forEach((button) =>
+    button.setAttribute("aria-pressed", String(button.dataset.period === period))
+  );
   $("#sync").innerHTML =
     "<i></i> Local · " +
     new Date(data.refreshed * 1000).toLocaleTimeString("es-ES", {
@@ -162,7 +194,7 @@ function dateHint() {
       minute: "2-digit",
     }) +
     (data.warnings ? " · " + data.warnings + " avisos" : "") +
-    (active ? " · " + active : interval ? " · " + interval : "");
+    (active.length ? " · " + active.map(esc).join(" · ") : "");
 }
 
 function groups(list, fn) {
@@ -173,6 +205,14 @@ function groups(list, fn) {
     map.get(k).push(item);
   }
   return [...map];
+}
+function byActivityDay(list) {
+  return groups(
+    list.flatMap((r) => activityDays(r).map(([day, activity]) => ({
+      ...activity, day, id: r.id, role: r.role,
+    }))),
+    (activity) => activity.day,
+  ).sort(([a], [b]) => a.localeCompare(b));
 }
 function toolRows(list) {
   const totals = new Map();
@@ -207,14 +247,13 @@ function summarise(list) {
     mains,
     reviewed,
     accepted: reviewed.filter((r) => r.review.result === "pass").length,
-    extra: sum(mains, (r) => r.counts.human - 1),
-    single: mains.filter((r) => r.counts.human === 1).length,
+    extra: sum(mains, (r) => r.followups ?? r.counts.human - 1),
+    single: mains.filter(isSingleMessageSession).length,
     checked: mains.filter((r) => r.counts.passed).length,
   };
 }
 function trend() {
-  const days = groups(rows, (r) => r.day)
-    .sort(([a], [b]) => a.localeCompare(b))
+  const days = byActivityDay(rows)
     .map(([day, list]) => {
       const total = (items) =>
         metric === "Tokens"
@@ -243,7 +282,7 @@ function trend() {
     )
     .join("");
   let svg =
-    '<svg class="chart" viewBox="0 0 655 238" role="group" aria-label="Actividad por día de inicio"><defs><linearGradient id="wash" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#a88aff" stop-opacity=".68"/><stop offset="1" stop-color="#8156ff" stop-opacity=".03"/></linearGradient><pattern id="texture" patternUnits="userSpaceOnUse" width="4" height="4"><path d="M0 4L4 0" stroke="#b09bff" stroke-width=".55"/></pattern></defs>' +
+    '<svg class="chart" viewBox="0 0 655 238" role="group" aria-label="Actividad por día"><defs><linearGradient id="wash" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#a88aff" stop-opacity=".68"/><stop offset="1" stop-color="#8156ff" stop-opacity=".03"/></linearGradient><pattern id="texture" patternUnits="userSpaceOnUse" width="4" height="4"><path d="M0 4L4 0" stroke="#b09bff" stroke-width=".55"/></pattern></defs>' +
     guide;
   for (let i = 0; i < 5; i++)
     svg +=
@@ -344,24 +383,23 @@ function trend() {
       : metric === "Sesiones"
         ? rows.length
         : summarise(rows).extra;
-  const main =
-    metric === "Tokens"
-      ? compact(token(rows.filter((r) => r.role === "principal")))
-      : num(sum(days, (d) => d.main));
-  const sub =
-    metric === "Tokens"
-      ? compact(token(rows.filter((r) => r.role !== "principal")))
-      : num(sum(days, (d) => d.sub));
+  const seriesTotal = (list) =>
+    metric === "Tokens" ? compact(token(list))
+      : num(metric === "Sesiones" ? list.length : summarise(list).extra);
+  const main = seriesTotal(rows.filter((r) => r.role === "principal"));
+  const sub = seriesTotal(rows.filter((r) => r.role !== "principal"));
   return (
     '<section class="hero"><div class="summary"><div class="eyebrow">' +
     icon("activity") +
-    ' Actividad por día de inicio</div><div class="big">' +
+    ' Actividad por día</div><div class="big">' +
     (number > 1e6
       ? num(number / 1e6) + "<em>M</em>"
       : compact(number)) +
     '</div><div class="metricCaption">' +
     metric +
-    ' en el período</div><div class="legend"><span>Principales <b>' +
+    " en el período" +
+    (metric === "Tokens" && number >= 1000 ? " · " + num(number) : "") +
+    '</div><div class="legend"><span>Principales <b>' +
     main +
     "</b></span><span>Subagentes <b>" +
     sub +
@@ -412,8 +450,9 @@ function recommendations() {
         " sesiones con indicios de corrección tras un cierre. Contrasta los criterios de aceptación.",
       misses[0],
     ]);
+  const days = byActivityDay(rows);
   const map = Object.fromEntries(
-    groups(rows, (r) => r.day).map(([d, list]) => [
+    days.map(([d, list]) => [
       d,
       { tokens: token(list), cost: 0 },
     ]),
@@ -424,8 +463,7 @@ function recommendations() {
       "Investigar el " + shortDate(spike.date),
       num(spike.tokenRatio) +
         " veces la media anterior de hasta siete días activos. Revisa el hilo con mayor consumo.",
-      rows
-        .filter((r) => r.day === spike.date)
+      days.find(([date]) => date === spike.date)[1]
         .sort((a, b) => b.totals[4] - a.totals[4])[0],
     ]);
   const repeats = rows
@@ -501,6 +539,10 @@ function sessions(list = rows) {
 }
 
 let category="Skills", order="activity", evidence="all", query=""
+const skillGroups = new Set(["Skills", "Skills de plugins"]);
+const inCategory = (group, selected) =>
+  selected === "Todas" || group === selected ||
+  (selected === "Todas las skills" && skillGroups.has(group));
 function rankingData(){
  const items=new Map()
  function item(group,name){
@@ -543,7 +585,7 @@ function rankingData(){
 function leaders(){
  const all=rankingData()
  const panel=(name,title,unit,metric,filter=()=>true)=>{
-   const list=all.filter(x=>x.group===name&&filter(x)&&x[metric]).sort((a,b)=>b[metric]-a[metric]).slice(0,4)
+   const list=all.filter(x=>inCategory(x.group,name)&&filter(x)&&x[metric]).sort((a,b)=>b[metric]-a[metric]).slice(0,4)
    return `<a class="leader" href="#2" data-ranking="${name}" data-sort="${metric}">
    <h3>${title} ${icon("arrow-up-right")}</h3><small>${unit}</small>
    ${list.map(x=>`<div><span title="${esc(x.name)}">${esc(x.name)}</span><b>${num(x[metric])}</b><progress value="${x[metric]}" max="${list[0][metric]}"></progress></div>`).join("")||'<p>Sin evidencia en este período</p>'}</a>`
@@ -551,21 +593,21 @@ function leaders(){
  const rtk=all.find(x=>x.group==="Terminal"&&x.name==="rtk")
  const signals=all.filter(x=>x.group==="MCP"&&["serena","context7","playwright"].includes(x.name))
  if(rtk)signals.push(rtk)
- const failures=Object.fromEntries(groups(rows,r=>r.day).map(([d,list])=>[d,{tokens:sum(toolRows(list),t=>t.errors),cost:0}]))
+ const failures=Object.fromEntries(byActivityDay(rows).map(([d,list])=>[d,{tokens:sum(toolRows(list),t=>t.errors),cost:0}]))
  const peak=detectDailyAnomalies(failures,Object.keys(failures).sort(),{tokenFloor:5})[0]
- return `<div class="leaders">${panel("Skills","Skills ejecutadas","Hilos con ejecución identificada","used")}
- ${panel("Skills","Skills leídas","Hilos con lectura comprobada","loaded")}
+ return `<div class="leaders">${panel("Todas las skills","Skills ejecutadas","Hilos con ejecución identificada","used")}
+ ${panel("Todas las skills","Skills leídas","Hilos con lectura comprobada","loaded")}
  ${panel("Herramientas","Herramientas","Llamadas directas o con evidencia","used")}
  ${panel("Subagentes","Delegaciones","Tareas por rol","used")}</div>
  <div class="pinned">${signals.map(x=>`<a href="#2" data-ranking="${x.group}" data-find="${esc(x.name)}">${esc(x.name)} <b>${x.used}</b> con evidencia · ${x.refs} sin confirmar</a>`).join('')}</div>
- ${peak?`<button class="link spike" data-date="${peak.date}">${icon("triangle-alert")} ${shortDate(peak.date)} · ${peak.tokens} fallos en los hilos iniciados ese día, ${num(peak.tokenRatio)} veces la media anterior. Ver día ↗</button>`:''}`
+ ${peak?`<button class="link spike" data-date="${peak.date}">${icon("triangle-alert")} ${shortDate(peak.date)} · ${peak.tokens} fallos registrados ese día, ${num(peak.tokenRatio)} veces la media anterior. Ver día ↗</button>`:''}`
 }
 function explorer(){
  const all=rankingData()
  const opts=(choices,val)=>Object.entries(choices).map(([k,v])=>`<option value="${k}" ${k===val?'selected':''}>${v}</option>`).join('')
- const groupNames=["Todas","Skills","Skills de plugins","Herramientas","MCP","Terminal","Subagentes","Hooks"]
+ const groupNames=["Todas","Todas las skills","Skills","Skills de plugins","Herramientas","MCP","Terminal","Subagentes","Hooks"]
  function list(){
-   const selected=all.filter(x=>(category==="Todas"||category===x.group)&&x.name.toLowerCase().includes(query.toLowerCase().trim())&&
+   const selected=all.filter(x=>inCategory(x.group,category)&&x.name.toLowerCase().includes(query.toLowerCase().trim())&&
    ({all:true,yes:x.used>0,no:!x.used,read:x.loaded>0,none:!x.used&&!x.loaded&&!x.refs,only:x.refs&&!x.activity})[evidence])
    const value=x=>order==="activity"?x.used:order==="sessions"?x.sessions.size:x[order]
    selected.sort((a,b)=>order==="name"?a.name.localeCompare(b.name):order==='low'?a.used-b.used:value(b)-value(a)||b.loaded-a.loaded||b.refs-a.refs)
@@ -952,8 +994,8 @@ function evaluation() {
       "Comparar agentes",
       table(
         ["Agente", ...heads],
-        ["Codex", "Claude Code"].map((a) => [
-          a,
+        unique(rows.map((r) => r.agent)).map((a) => [
+          esc(a),
           ...score(rows.filter((r) => r.agent === a)),
         ]),
       ) +
@@ -1026,6 +1068,7 @@ function evaluation() {
 }
 function render() {
   if (!data) return;
+  syncPeriod();
   tab = Number(location.hash.slice(1)) || 0;
   if (!tabs[tab]) tab = 0;
   document.body.dataset.view = tab;
@@ -1037,32 +1080,18 @@ function render() {
         ? a.setAttribute("aria-current", "page")
         : a.removeAttribute("aria-current"),
     );
-  const model = $("#model").value;
+  const from = $("#from").value, to = $("#to").value, model = $("#model").value;
   rows = data.rows
-    .filter(
-      (r) =>
-        (!$("#from").value || r.day >= $("#from").value) &&
-        (!$("#to").value || r.day <= $("#to").value) &&
-        ["project", "agent", "kind"].every(
-          (k) => !$("#" + k).value || r[k] === $("#" + k).value,
-        ) &&
-        (!model || Object.hasOwn(r.models, model)),
-    )
-    .map((r) =>
-      model && Object.keys(r.models).length > 1
-        ? {
-            ...r,
-            mixed: true,
-            models: { [model]: r.models[model] },
-            totals: r.models[model],
-            cost: null,
-          }
-        : r,
-    );
+    .filter((r) => ["project", "agent", "kind"].every((k) =>
+      !$("#" + k).value || r[k] === $("#" + k).value,
+    ))
+    .map((r) => sessionInPeriod(r, from, to, model))
+    .filter(Boolean);
   stopPlayback();
   dateHint();
   const treeView = tab === 1 || tab === 5;
-  const family = treeView ? includeContext(data.rows, rows) : rows;
+  const family = treeView ? includeContext(data.rows, rows) : [];
+  const dailyOpen = $("#page details.daily")?.open;
   $("#page").innerHTML =
     (treeView && family.length !== rows.length
       ? "<p>Las tareas fuera del filtro se incluyen como contexto. El mapa muestra hilos completos y el CSV respeta la selección.</p>"
@@ -1073,7 +1102,10 @@ function render() {
     (rows.length || tab === 2 || tab === 6
       ? [
           overview,
-          () => chats(family, esc, icon, link, local, compact, result),
+          () => {
+            const scoped = new Map(rows.map((r) => [r.id, r]));
+            return chats(family.map((r) => scoped.get(r.id) ?? r), esc, icon, link, local, compact, result);
+          },
           capabilities,
           usage,
           evaluation,
@@ -1081,6 +1113,7 @@ function render() {
           () => architecture(data.inventory, rows, esc, icon),
         ][tab]()
       : "<article>Sin sesiones para estos filtros. Prueba a limpiar la selección.</article>");
+  if (dailyOpen && $("#page details.daily")) $("#page details.daily").open = true;
   $("#export").disabled = !rows.length;
 }
 async function refresh(review, automatic = false) {
@@ -1100,7 +1133,7 @@ async function refresh(review, automatic = false) {
     );
     if (!res.ok) throw Error();
     const next = await res.json();
-    if (automatic && (busy() || ![0, 1, 5].includes(tab))) return;
+    if (automatic && (busy() || !liveTabs.includes(tab))) return;
     if (tab === 5) remember();
     next.rows.sort((a, b) => b.start - a.start);
     data = next;
@@ -1112,8 +1145,6 @@ async function refresh(review, automatic = false) {
           k === "model" ? Object.keys(r.models) : [r[k]],
         ),
       );
-      if (k === "agent" && !values.includes("Claude Code"))
-        values.push("Claude Code");
       el.innerHTML = '<option value="">Todos</option>' + options(values);
       if (values.includes(value)) el.value = value;
     }
@@ -1253,6 +1284,7 @@ document.addEventListener("click", (e) => {
     render();
   }
   if (d.date) {
+    period = "";
     $("#from").value = $("#to").value = d.date;
     render();
   }
@@ -1279,8 +1311,14 @@ $("#page").addEventListener("keydown", (e) => {
     e.target.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   }
 });
-$("#filters").onchange = render;
-$("#filters").onreset = () => setTimeout(render);
+$("#filters").onchange = (e) => {
+  if (e.target.matches('input[type="date"]')) period = "";
+  render();
+};
+$("#filters").onreset = () => {
+  period = "all";
+  setTimeout(render);
+};
 $("#page").onchange = (e) => {
   if (e.target.closest("#map,#architecture,#chats,#ranks")) return;
   if (e.target.id === "metric") metric = e.target.value;
@@ -1351,7 +1389,7 @@ function busy() {
   return (
     document.hidden ||
     $("dialog").open ||
-    document.activeElement.matches("#chats input,#ranks input,textarea,.find input") ||
+    document.activeElement.matches("#filters input,#chats input,#ranks input,textarea,.find input") ||
     (tab === 5 && !isLive()) ||
     !!document.querySelector(
       "#stage:active,input:active,select:open,.excerpt[open]",
@@ -1361,14 +1399,15 @@ function busy() {
 }
 let polling = false;
 async function poll() {
-  if (loading || polling || busy() || ![0, 1, 5].includes(tab)) return;
+  if (loading || polling || busy() || !liveTabs.includes(tab)) return;
   if (!data) return refresh();
+  if (syncPeriod()) render();
   polling = true;
   try {
     const res = await fetch("/pulse", { signal: AbortSignal.timeout(6000) });
     if (!res.ok) throw Error();
     const version = await res.text();
-    if (busy() || ![0, 1, 5].includes(tab)) return;
+    if (busy() || !liveTabs.includes(tab)) return;
     if (
       version !== data.revision ||
       Date.now() / 1000 - data.refreshed > 60 ||
@@ -1391,7 +1430,7 @@ document.addEventListener("visibilitychange", poll);
 setInterval(() => {
   if (
     !busy() &&
-    ![0, 1, 5].includes(tab) &&
+    !liveTabs.includes(tab) &&
     !document.activeElement.matches("button")
   )
     refresh();

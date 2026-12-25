@@ -47,13 +47,19 @@
       </div>
 
       <form id="filters">
+        <div class="periods" role="group" aria-label="Período">
+          <button type="button" data-period="today" aria-pressed="true">Hoy</button>
+          <button type="button" data-period="yesterday" aria-pressed="false">Ayer</button>
+          <button type="button" data-period="week" aria-pressed="false">Esta semana</button>
+          <button type="button" data-period="all" aria-pressed="false">Todo el historial</button>
+        </div>
         <label>Desde<input id="from" type="date" /></label
         ><label>Hasta<input id="to" type="date" /></label>
         <label>Proyecto<select id="project"></select></label
         ><label>Agente<select id="agent"></select></label>
         <label>Modelo<select id="model"></select></label
         ><label>Tarea estimada<select id="kind"></select></label>
-        <button type="reset">Limpiar</button>
+        <button type="reset">Limpiar filtros</button>
       </form>
       <div id="page" aria-live="polite">
         <article>Preparando el índice local…</article>

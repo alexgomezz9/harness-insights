@@ -67,6 +67,7 @@ let pair = "",
   mode = "activity";
 const keyFor = (a, b) => [a.id, b.id].sort().join("/");
 const typesOfCall = {
+  spawn_agent: "Encargo inicial",
   send_message: "Mensaje",
   followup_task: "Nuevo encargo",
   interrupt_agent: "Interrupción",
@@ -76,7 +77,6 @@ const action = (e) =>
   {
     exec: "Ejecutar herramientas",
     wait: "Esperar resultado",
-    spawn_agent: "Delegar tarea",
     wait_agent: "Esperar agente",
     apply_patch: "Editar archivos",
     list_agents: "Consultar equipo",
@@ -87,10 +87,13 @@ export function exchanges(nodes, t) {
   for (const from of nodes)
     for (const m of from.messages) {
       if (m[0] > t) continue;
-      const dest = nodes.filter(
-        (n) => (n.address === m[2] || n.id === m[3]) && n.start <= m[0],
+      const spawned = m[1] === "spawn_agent";
+      const candidates = nodes.filter(
+        (n) => n !== from && (spawned ? n.parent === from.id && n.start <= t : n.start <= m[0]),
       );
-      const to = dest.length === 1 ? dest[0] : null;
+      const matches = candidates.filter((n) => n.address === m[2]);
+      const to = candidates.find((n) => n.id === m[3]) ||
+        (matches.length === 1 ? matches[0] : null);
       list.push({
         from,
         to,
@@ -98,10 +101,45 @@ export function exchanges(nodes, t) {
         name: m[1],
         outcome: m[5] != null && m[5] <= t ? m[4] : "pending",
         call: m[6],
+        textStatus: m[7],
+        hookExcerpt: from.hookCalls?.includes(m[6]) ?? false,
         key: to ? keyFor(from, to) : "",
       });
     }
   return list.sort((a, b) => b.time - a.time);
+}
+export function publicNotes(nodes, t) {
+  const list = [];
+  for (const source of nodes) {
+    for (const [time, stage, task, call] of source.publicNotes || []) {
+      if (time > t) continue;
+      const candidates = nodes.filter((n) => n.parent === source.id && n.task === task && n.start <= t);
+      const target = candidates.length === 1 ? candidates[0] : null;
+      list.push({ source, target, time, stage, task, call, key: target ? keyFor(source, target) : "" });
+    }
+  }
+  return list.sort((a, b) => b.time - a.time);
+}
+export function messageTimeline(nodes, all, node, pair, t) {
+  const entries = all
+    .filter((entry) => pair ? entry.key === pair : entry.from === node || entry.to === node)
+    .map((entry) => ({ ...entry, kind: "exchange" }));
+  for (const note of publicNotes(nodes, t)) {
+    if (pair ? note.key === pair : note.source === node || note.target === node) {
+      entries.push({ ...note, kind: "note" });
+    }
+  }
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  for (const source of nodes) {
+    const parent = byId.get(source.parent);
+    if (pair ? !parent || keyFor(source, parent) !== pair : source !== node && parent !== node) {
+      continue;
+    }
+    for (const [time, call] of source.subagentReplies || []) {
+      if (time <= t) entries.push({ kind: "reply", source, time, call });
+    }
+  }
+  return entries.sort((a, b) => b.time - a.time);
 }
 export function stopPlayback() {
   clearInterval(playback);
@@ -209,7 +247,9 @@ export function graph(rows, esc, compact) {
         n.start,
         ...n.timeline.map((e) => e[0]),
         ...(n.modelHistory || []).map((e) => e[0]),
-        ...n.messages.map((m) => m[5]).filter(Boolean),
+        ...n.messages.flatMap((m) => [m[0], m[5]]).filter(Boolean),
+        ...(n.publicNotes || []).map(([time]) => time),
+        ...(n.subagentReplies || []).map(([time]) => time),
         n.end,
       ]),
     ),
@@ -266,9 +306,8 @@ export function graph(rows, esc, compact) {
   }
   function inspector(n, all, t) {
     const parent = nodes.find((x) => x.id === n.parent);
-    const msgs = pair
-      ? all.filter((m) => m.key === pair)
-      : all.filter((m) => m.from === n || m.to === n);
+    const entries = messageTimeline(nodes, all, n, pair, t);
+    const msgs = entries.filter((entry) => entry.kind === "exchange");
     const recentEvents = n.timeline.filter((e) => e[0] <= t).reverse();
     const peers = pair
       ? pair.split("/").map((k) => nodes.find((x) => x.id === k))
@@ -281,7 +320,7 @@ export function graph(rows, esc, compact) {
     <h2>${esc(n.role === "principal" ? model(n, t) : label(n))}</h2><code>${esc(n.role==="principal" ? spec(n,t).split(" · ")[1]||"" : spec(n,t))+" · "}${compact(n.totals[4])} tokens totales</code>
     ${parent ? `<div class="parent">Delegado por ${go(parent)}${n.nickname ? " · " + esc(n.nickname) : ""}</div>` : ""}
     <p>${n.role === "principal" ? "Es el agente al que escribes. Cada rama es una tarea que ha delegado." : esc(provenance(n))}</p>`;
-    const tabs = `<div class="modes"><button data-mode="activity" aria-pressed="${mode === "activity"}">Actividad</button><button data-mode="messages" aria-pressed="${mode === "messages"}">Mensajes · ${msgs.length}</button></div>`;
+    const tabs = `<div class="modes"><button data-mode="activity" aria-pressed="${mode === "activity"}">Actividad</button><button data-mode="messages" aria-pressed="${mode === "messages"}">Mensajes · ${entries.length}</button></div>`;
     const activity =
       recentEvents
         .slice(0, 70)
@@ -290,13 +329,29 @@ export function graph(rows, esc, compact) {
             `<div class="trace"><code title="${stamp(time)}">${clock(time)}</code><span>${esc(action(name))}${action(name) !== name ? "<small>" + esc(name) + "</small>" : ""}</span></div>`,
         )
         .join("") || "<p>Sin acciones en este instante.</p>";
-    const communications =
-      msgs
-        .map(
-          (m) =>
-            `<div class="exchange"><div>${go(m.from)} → ${go(m.to)}</div><b>${typesOfCall[m.name]}</b> · ${m.outcome === "error" ? "Fallo" : m.outcome === "returned" ? "Con respuesta" : "Sin respuesta registrada"}<small>${stamp(m.time)} · ${m.name}</small>${m.name === "interrupt_agent" ? "" : `<details class="excerpt" data-thread="${m.from.id}" data-call="${m.call}"><summary>Leer extracto privado</summary><div></div></details>`}</div>`,
-        )
-        .join("") || "<p>Sin comunicaciones en este instante.</p>";
+    const excerptButton = (thread, call, text) =>
+      `<details class="excerpt" data-thread="${thread}" data-call="${call}"><summary>${text}</summary><div></div></details>`;
+    const preview = (m) => {
+      const verb = m.name === "spawn_agent" ? "Leer encargo" : "Leer mensaje";
+      if (m.textStatus === "readable") return excerptButton(m.from.id, m.call, verb);
+      if (m.hookExcerpt) return "<small>Texto proporcionado por el hook de Codex</small>" +
+        excerptButton(m.from.id, m.call, verb);
+      if (m.textStatus === "opaque") return "<small>Texto no disponible en la traza de Codex.</small>";
+      return "";
+    };
+    const messages = entries.map((entry) => {
+      const time = stamp(entry.time);
+      if (entry.kind === "reply") {
+        return `<div class="exchange"><div>${go(entry.source)}</div><b>Respuesta en el hilo del subagente</b><small>${time}</small>${excerptButton(entry.source.id, entry.call, "Leer respuesta")}</div>`;
+      }
+      if (entry.kind === "note") {
+        const heading = entry.stage + (entry.stage === "Resultado" ? " de " : " para ") + entry.task;
+        return `<div class="exchange"><div>${go(entry.source)}</div><b>${esc(heading)}</b><small>${time} · Publicado en el chat</small>${excerptButton(entry.source.id, entry.call, "Leer nota del chat")}</div>`;
+      }
+      const status = entry.outcome === "error" ? "Fallo" :
+        entry.outcome === "returned" ? "Herramienta completada" : "Sin resultado de la herramienta";
+      return `<div class="exchange"><div>${go(entry.from)} → ${go(entry.to)}</div><b>${typesOfCall[entry.name]}</b> · ${status}<small>${time} · Intercambio de Codex</small>${preview(entry)}</div>`;
+    }).join("");
     const side = get("agentDetail"),
       old = side.scrollTop;
     const selection = focus + pair + mode;
@@ -307,10 +362,7 @@ export function graph(rows, esc, compact) {
       (n.counts.grouped || msgs.some((m) => m.from.counts.grouped)
         ? '<p class="note">Algunas horas están agrupadas en el registro original.</p>'
         : "") +
-      (mode === "messages"
-        ? "<p>Respuesta de la herramienta. La lectura del destinatario no está confirmada.</p>" +
-          communications
-        : activity);
+      (mode === "messages" ? messages || "<p>Sin comunicaciones en este instante.</p>" : activity);
     side.scrollTop = selection === lastSelection ? old : 0;
     lastSelection = selection;
   }
@@ -494,7 +546,7 @@ export function graph(rows, esc, compact) {
       "toggle",
       async (e) => {
         const panel = e.target;
-        if (!panel.matches(".excerpt")) return;
+        if (!map.isConnected || !panel.matches(".excerpt")) return;
         const reading = !!map.querySelector(".excerpt[open]");
         get("pulse").textContent = reading
           ? "Lectura en pausa · cierra el extracto para reanudar"
@@ -519,11 +571,11 @@ export function graph(rows, esc, compact) {
               call: panel.dataset.call,
             }),
           });
-          if (!res.ok) throw Error();
-          const text = await res.text();
+          if (!res.ok && res.status !== 400) throw Error();
+          const text = res.ok ? await res.text() : "";
           if (panel.open) content.textContent = text || "Sin texto disponible.";
         } catch {
-          content.textContent =
+          if (panel.open) content.textContent =
             "Extracto no disponible. Cierra y vuelve a abrir para reintentar.";
         }
       },

@@ -101,15 +101,19 @@ def decoded_wrapper_lines(body):
             continue
 
 
-def known_shell_outcomes(value):
+def known_shell_results(value):
     if isinstance(value, list):
         for item in value:
-            yield from known_shell_outcomes(item)
+            yield from known_shell_results(item)
     elif isinstance(value, dict):
         if type(value.get("exit_code")) is int and "wall_time_seconds" in value and "output" in value:
-            yield value["exit_code"]
+            yield value
         elif value.get("status") == "fulfilled":
-            yield from known_shell_outcomes(value.get("value"))
+            yield from known_shell_results(value.get("value"))
+
+
+def known_shell_outcomes(value):
+    yield from (result["exit_code"] for result in known_shell_results(value))
 
 
 def recorded_commands(kind, data):

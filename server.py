@@ -16,11 +16,25 @@ import threading
 import time
 import tomllib
 import webbrowser
-from metrics import parse, key, label
+from metrics import (
+    COLLABORATION_TEXT,
+    collaboration_args,
+    collaboration_text_status,
+    key,
+    label,
+    parse,
+    public_note,
+    public_note_key,
+    subagent_reply,
+    subagent_reply_key,
+)
 from codex_account import CodexAccount
+from delegation_hook import dispatch_path, protected_excerpt, read_dispatches
 from quota import capture_claude, is_active, load_claude, widget_activity
+from trace_io import trace_lines
 
 ROOT = Path(__file__).resolve().parent
+INDEX_VERSION = "skill-read-evidence-v1"
 PORT = 18741
 LOOPBACK = "127.0.0.1"
 LOCK = threading.Lock()
@@ -48,6 +62,7 @@ ASSETS = {
     "vendor/manrope.woff2": "font/woff2",
     "vendor/mono.woff2": "font/woff2",
     "graph.js": "text/javascript",
+    "period.js": "text/javascript",
     "index.html": "text/html",
     "app.js": "text/javascript",
     "style.css": "text/css",
@@ -230,6 +245,12 @@ def sources(profiles):
         yield "Claude Code", root / "projects"
 
 
+def trace_files(agent, root):
+    yield from root.rglob("*.jsonl")
+    if agent == "Codex" and root.as_posix().lower().startswith(("//wsl.localhost/", "//wsl$/")):
+        yield from root.rglob("rollout-*.jsonl.zst")
+
+
 def pulse(profiles, settings):
     # Read file metadata only. The client requests a snapshot only on change.
     stamps = []
@@ -240,13 +261,17 @@ def pulse(profiles, settings):
         except FileNotFoundError:
             pass
     mark(settings)
-    for _, root in sources(profiles):
-        for path in root.rglob("*.jsonl"):
+    for agent, root in sources(profiles):
+        for path in trace_files(agent, root):
             if not path.is_symlink():
                 mark(path)
     for profile in profiles["Codex"]:
         mark(profile / "session_index.jsonl")
-    return key(sorted(stamps))
+        try:
+            mark(dispatch_path(profile))
+        except OSError:
+            pass
+    return key((INDEX_VERSION, sorted(stamps)))
 
 
 def collect(home, db, settings):
@@ -260,7 +285,7 @@ def collect(home, db, settings):
     found = set()
     changed = 0
     for agent, root in sources(profiles):
-        for path in root.rglob("*.jsonl"):
+        for path in trace_files(agent, root):
             if path.is_symlink() or (
                 agent == "Codex" and not path.name.startswith("rollout-")
             ):
@@ -269,7 +294,7 @@ def collect(home, db, settings):
             found.add(source)
             try:
                 state = path.stat()
-                signature = f"graph11-{state.st_size}-{state.st_mtime_ns}"
+                signature = f"{INDEX_VERSION}-{state.st_size}-{state.st_mtime_ns}"
                 if previous.get(source) == signature:
                     continue
                 row = parse(path, agent, available)
@@ -320,7 +345,15 @@ def collect(home, db, settings):
     titles = {}
     for profile in reversed(profiles["Codex"]):
         titles.update(chat_names(profile, warnings))
+    dispatches = {key(str(profile)): read_dispatches(profile) for profile in profiles["Codex"]}
     for row in sessions.values():
+        if row["agent"] == "Codex" and row["messages"]:
+            available_calls = dispatches.get(row.get("codexProfile"), {})
+            row["hookCalls"] = [
+                call[6] for call in row["messages"]
+                if len(call) > 7 and call[7] != "readable"
+                and (row["id"], call[6], call[1]) in available_calls
+            ]
         if row["agent"] == "Codex" and row["role"] == "principal":
             row["title"] = titles.get(row["id"], "")
         if row["role"] != "subagente":
@@ -364,43 +397,85 @@ def collect(home, db, settings):
 
 
 def excerpt(thread, call, home=USER_ROOT, path=DB):
-    """Fetch one indexed collaboration message only after an explicit local request."""
+    """Fetch one indexed communication on explicit local request."""
     if not all(re.fullmatch(r"[a-f0-9]{16}", part) for part in (thread, call)):
         raise ValueError()
-    allowed = set()
+    allowed = {}
+    hook_candidates = set()
     with closing(sqlite3.connect(path, timeout=5)) as db:
         for source, body in db.execute("SELECT source,body FROM files WHERE body IS NOT NULL"):
             row = json.loads(body)
-            if row["agent"] == "Codex" and row["id"] == thread and any(
-                m[6:] == [call] and m[1] in ("send_message", "followup_task") for m in row["messages"]
+            if row["agent"] != "Codex" or row["id"] != thread:
+                continue
+            if any(note[3] == call for note in row.get("publicNotes", ())):
+                allowed[source] = "public"
+            elif row["role"] == "subagente" and any(
+                reply[1] == call for reply in row.get("subagentReplies", ())
             ):
-                allowed.add(source)
+                allowed[source] = "subagent"
+            elif any(
+                len(m) > 7 and m[6] == call and m[7] == "readable" and m[1] in COLLABORATION_TEXT
+                for m in row["messages"]
+            ):
+                allowed[source] = "native"
+            else:
+                hook_candidates.update(
+                    (row.get("codexProfile"), m[1]) for m in row["messages"]
+                    if len(m) > 7 and m[6] == call and m[1] in COLLABORATION_TEXT
+                )
+    profiles = trace_profiles(home, path.with_name("sources.json"), [])
     if not allowed:
+        for profile in profiles["Codex"]:
+            candidates = [tool for identifier, tool in hook_candidates if identifier == key(str(profile))]
+            if not candidates:
+                continue
+            dispatches = read_dispatches(profile)
+            for tool in candidates:
+                if text := dispatches.get((thread, call, tool)):
+                    return protected_excerpt(text)
         raise ValueError()
-    for agent, root in sources(trace_profiles(home, path.with_name("sources.json"), [])):
+    for agent, root in sources(profiles):
         if agent != "Codex":
             continue
-        for file in root.rglob("rollout-*.jsonl"):
-            if key(str(file)) not in allowed or file.is_symlink() or not file.resolve().is_relative_to(root.resolve()):
+        for file in trace_files(agent, root):
+            note_source = allowed.get(key(str(file)))
+            if (not note_source or not file.name.startswith("rollout-")
+                    or file.is_symlink() or not file.resolve().is_relative_to(root.resolve())):
                 continue
-            with file.open("rb") as stream:
-                for line in stream:
+            with trace_lines(file) as stream:
+                session_verified = False
+                for line_number, line in enumerate(stream):
                     try:
                         event = json.loads(line)
                         item = event["payload"]
-                        if event["type"] == "session_meta" and key(item.get("id")) != thread:
-                            break
-                        if (event["type"] != "response_item" or item.get("type") != "function_call"
-                                or item.get("name") not in ("send_message", "followup_task")
+                        if event["type"] == "session_meta":
+                            if not session_verified:
+                                if key(item.get("id")) != thread:
+                                    break
+                                session_verified = True
+                            continue
+                        if not session_verified or event["type"] != "response_item":
+                            continue
+                        if note_source == "subagent":
+                            if subagent_reply_key(thread, event["timestamp"], line_number) == call:
+                                if message := subagent_reply(item):
+                                    return protected_excerpt(message)
+                            continue
+                        if note_source == "public":
+                            note = public_note(item)
+                            if note:
+                                stage, task, message = note
+                                if public_note_key(thread, event["timestamp"], line_number, stage, task) == call:
+                                    return protected_excerpt(message)
+                            continue
+                        if (item.get("type") not in ("function_call", "custom_tool_call")
+                                or item.get("name") not in COLLABORATION_TEXT
                                 or key(item.get("call_id")) != call):
                             continue
-                        message = json.loads(item["arguments"])["message"]
-                        if not isinstance(message, str):
-                            continue
-                        mask = r"(?i)sk-|ghp_|github_pat_|authorization|bearer |password|passwd|secret|contraseña|api[_-]?key|token\s*[:=]|private key|[\w-]{36,}|\S+@\S+|https?://|\d{8,}"
-                        parts = ["[línea protegida]" if re.search(mask, s) else s
-                                 for s in message[:1600].splitlines()]
-                        return "\n".join(parts) + ("…" if len(message) > 1600 else "")
+                        args = collaboration_args(item.get("arguments") or item.get("input"))
+                        message = args.get("message")
+                        if collaboration_text_status(message) == "readable":
+                            return protected_excerpt(message)
                     except (KeyError, AttributeError, TypeError, ValueError, RecursionError):
                         continue
     raise ValueError()

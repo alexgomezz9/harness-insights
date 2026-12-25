@@ -350,6 +350,16 @@ input {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr)) auto;
 }
+.periods {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.periods button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
 #page,
 .stack {
   display: grid;
