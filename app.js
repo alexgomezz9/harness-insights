@@ -10,7 +10,12 @@ import {
   provenance,
 } from "./graph.js";
 import { architecture } from "./architecture.js";
-import { activityDays, periodBounds, sessionInPeriod } from "./period.js";
+import {
+  activityDays,
+  isSingleMessageSession,
+  periodBounds,
+  sessionInPeriod,
+} from "./period.js";
 import { detectDailyAnomalies } from "./vendor/anomaly.mjs";
 const $ = (selector) => document.querySelector(selector);
 const esc = (s) =>
@@ -243,7 +248,7 @@ function summarise(list) {
     reviewed,
     accepted: reviewed.filter((r) => r.review.result === "pass").length,
     extra: sum(mains, (r) => r.followups ?? r.counts.human - 1),
-    single: mains.filter((r) => r.counts.human === 1).length,
+    single: mains.filter(isSingleMessageSession).length,
     checked: mains.filter((r) => r.counts.passed).length,
   };
 }

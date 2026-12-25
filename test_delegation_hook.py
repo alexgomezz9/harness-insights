@@ -41,6 +41,13 @@ class TestDelegationHook(unittest.TestCase):
             "text": "Review the test.\n[línea protegida]\nVisit [dato protegido]",
         })
 
+    def test_capture_redacts_compound_names_in_settings_and_json(self):
+        record = capture(payload(tool_input={
+            "task_name": "helper",
+            "message": 'Review the test.\nDB_PASSWORD=demo\nACCESS_TOKEN=sample\n{"serviceToken": "fixture"}',
+        }))
+        self.assertEqual(record["text"], "Review the test.\n" + "\n".join(["[línea protegida]"] * 3))
+
     def test_other_events_opaque_messages_and_indirect_fields_are_ignored(self):
         self.assertIsNone(capture(payload(hook_event_name="SubagentStop")))
         self.assertIsNone(capture(payload(tool_name="Bash")))

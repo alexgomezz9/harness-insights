@@ -15,6 +15,10 @@ export function activityDays(row) {
   return Object.entries(row.daily || { [row.day]: row });
 }
 
+export function isSingleMessageSession(row) {
+  return (row.threadHumanMessages ?? row.counts.human) === 1;
+}
+
 function addCounters(target, source) {
   for (const [name, value] of Object.entries(source))
     target[name] = (target[name] || 0) + value;
@@ -22,10 +26,14 @@ function addCounters(target, source) {
 
 export function sessionInPeriod(row, from, to, model) {
   if (!from && !to && !model) return row;
+  const fallbackUsage = model && !row.totals[4] && Object.hasOwn(row.models, model)
+    ? row.models[model]
+    : null;
   const selected = activityDays(row).filter(
     ([day, activity]) =>
       (!from || day >= from) && (!to || day <= to) &&
-      (!model || Object.hasOwn(activity.models, model)),
+      (!model || Object.hasOwn(activity.models, model) ||
+        (fallbackUsage && !Object.keys(activity.models).length)),
   );
   if (!selected.length) return null;
 
@@ -37,11 +45,12 @@ export function sessionInPeriod(row, from, to, model) {
   const totals = [0, 0, 0, 0, 0, 0];
   let cost = 0, priced = true, steps = 0, followups = 0;
   for (const [day, activity] of selected) {
+    const modelUsage = Object.hasOwn(activity.models, model) ? activity.models[model] : fallbackUsage;
     const scoped = model
       ? {
           ...activity,
-          models: { [model]: activity.models[model] },
-          totals: activity.models[model],
+          models: { [model]: modelUsage },
+          totals: modelUsage,
           cost: Object.keys(activity.models).length === 1 ? activity.cost : null,
         }
       : activity;
@@ -66,6 +75,7 @@ export function sessionInPeriod(row, from, to, model) {
   if (!Object.keys(models).length && !row.totals[4]) models[row.lastModel] = totals;
   return {
     ...row, daily, models, tools, skills, totals, counts, steps, followups,
+    threadHumanMessages: row.threadHumanMessages ?? row.counts.human,
     cost: priced && totals[4] ? cost : null,
     mixed: Object.keys(row.models).length > 1,
   };

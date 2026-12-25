@@ -26,8 +26,8 @@ def dispatch_path(profile):
 
 
 PROTECTED_LINE = re.compile(
-    r"\b(?:authorization|bearer\s|password|passwd|secret|contraseña|api[_-]?key|"
-    r"token\s*[:=]|private key)",
+    r"authorization|bearer\s|password|passwd|secret|contraseña|api[_-]?key|"
+    r"token[\"']?\s*[:=]|private key",
     re.I,
 )
 PROTECTED_VALUE = re.compile(

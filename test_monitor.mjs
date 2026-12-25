@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { periodBounds, sessionInPeriod } from "./period.js";
+import { isSingleMessageSession, periodBounds, sessionInPeriod } from "./period.js";
 
 globalThis.document = { addEventListener() {} };
 const { networks, includeContext, state, model } = await import("./monitor.js");
@@ -134,6 +134,7 @@ test("El período y el modelo limitan los tokens y las señales del hilo", () =>
   });
   const row = {
     day: "2026-02-07", models: { one, two }, totals: [12, 4, 6, 0, 18, 0],
+    counts: { human: 2 },
     daily: {
       "2026-02-07": day("one", one, { "feature-workflow": ["mention"] }, 0),
       "2026-02-08": day("two", two, { "feature-workflow": ["load"] }, 1),
@@ -143,6 +144,11 @@ test("El período y el modelo limitan los tokens y las señales del hilo", () =>
   assert.equal(today.totals[4], 10);
   assert.equal(today.counts.human, 1);
   assert.equal(today.followups, 1);
+  assert.equal(isSingleMessageSession(today), false);
+  const firstDay = sessionInPeriod(row, "2026-02-07", "2026-02-07");
+  assert.equal(firstDay.counts.human, 1);
+  assert.equal(firstDay.followups, 0);
+  assert.equal(isSingleMessageSession(firstDay), false);
   assert.equal(today.tools.exec.calls, 1);
   assert.deepEqual(today.skills["feature-workflow"], ["load"]);
   assert.equal(sessionInPeriod(row, "2026-02-08", "", "one"), null);
@@ -151,4 +157,50 @@ test("El período y el modelo limitan los tokens y las señales del hilo", () =>
   assert.deepEqual(week.skills["feature-workflow"], ["mention", "load"]);
   assert.equal(week.tools.exec.calls, 2);
   assert.equal(sessionInPeriod(row, "", ""), row);
+});
+
+test("Un hilo con un solo mensaje conserva su clasificación", () => {
+  const zero = [0, 0, 0, 0, 0, 0];
+  const activity = {
+    models: {}, totals: zero, cost: null, counts: { human: 1 },
+    tools: {}, steps: 0, skills: {}, followups: 0,
+  };
+  const row = {
+    ...activity, models: { observed: zero }, lastModel: "observed",
+    daily: { "2026-02-08": activity },
+  };
+  assert.equal(isSingleMessageSession(row), true);
+  assert.equal(isSingleMessageSession(sessionInPeriod(row, "2026-02-08", "", "observed")), true);
+});
+
+test("El filtro conserva hilos sin consumo para su modelo observado", () => {
+  const zero = [0, 0, 0, 0, 0, 0];
+  const day = (followups) => ({
+    models: {}, totals: zero, cost: null, counts: { human: 1 },
+    tools: { exec: { calls: 1 } }, steps: 0, skills: {}, followups,
+  });
+  const row = {
+    models: { observed: zero }, lastModel: "observed", totals: zero,
+    counts: { human: 2 },
+    daily: { "2026-02-07": day(0), "2026-02-08": day(1) },
+  };
+  const all = sessionInPeriod(row, "", "", "observed");
+  assert.equal(all.counts.human, 2);
+  assert.deepEqual(all.models.observed, zero);
+  const today = sessionInPeriod(row, "2026-02-08", "2026-02-08", "observed");
+  assert.deepEqual(Object.keys(today.daily), ["2026-02-08"]);
+  assert.equal(today.tools.exec.calls, 1);
+  assert.deepEqual(today.totals, zero);
+  assert.equal(sessionInPeriod(row, "", "", "other"), null);
+  assert.equal(sessionInPeriod(row, "2026-02-09", "", "observed"), null);
+
+  const recorded = [1, 0, 1, 0, 2, 0];
+  const metered = {
+    ...row, models: { observed: recorded }, totals: recorded,
+    daily: {
+      ...row.daily,
+      "2026-02-07": { ...day(0), models: { observed: recorded }, totals: recorded },
+    },
+  };
+  assert.equal(sessionInPeriod(metered, "2026-02-08", "", "observed"), null);
 });
