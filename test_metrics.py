@@ -521,6 +521,45 @@ class TestMetrics(unittest.TestCase):
         with self.assertRaises(ValueError):
             snapshot(self.root, self.db, dict(review, case="../blocked"))
 
+    def test_reads_system_skills_from_escaped_windows_commands(self):
+        root = r"C:\profile\.codex\skills"
+        for call, command, status, output in (
+            ("system", rf"Get-Content '{root}\.system\openai-docs\SKILL.md' -Raw", 0,
+             "---\nname: openai-docs\ndescription: Docs\n---\nUse the guide."),
+            ("missing", rf"Get-Content '{root}\debugging\SKILL.md' -Raw", 1, "Path not found"),
+            ("mention", rf"echo '{root}\code-review\SKILL.md'", 0, "A path only"),
+        ):
+            arguments = json.dumps(command)
+            self.add("response_item", type="custom_tool_call", name="exec", call_id=call,
+                     input=f"await tools.exec_command({{cmd:{arguments}}})")
+            self.add("response_item", type="custom_tool_call_output", call_id=call,
+                     output=json.dumps(dict(wall_time_seconds=1, output=output, exit_code=status)))
+
+        row = self.get()["rows"][0]
+        self.assertEqual(row["skills"], {
+            "debugging": ["mention"],
+            "openai-docs": ["load", "mention"],
+        })
+
+    def test_batch_confirms_only_skills_with_evidence_of_a_read(self):
+        source = (
+            'await Promise.allSettled(['
+            'tools.exec_command({cmd:"Get-Content /skills/.system/openai-docs/SKILL.md"}),'
+            'tools.exec_command({cmd:"Get-Content /skills/debugging/SKILL.md"})])'
+        )
+        self.add("response_item", type="custom_tool_call", name="exec", call_id="batch", input=source)
+        read = dict(wall_time_seconds=1, output="---\nname: openai-docs\ndescription: Docs\n---", exit_code=0)
+        missing = dict(wall_time_seconds=1, output="Path not found", exit_code=1)
+        output = "Script completed\nWall time: 1 seconds\nOutput:\n" + json.dumps([
+            dict(status="fulfilled", value=read),
+            dict(status="fulfilled", value=missing),
+        ])
+        self.add("response_item", type="custom_tool_call_output", call_id="batch", output=output)
+        self.assertEqual(self.get()["rows"][0]["skills"], {
+            "debugging": ["mention"],
+            "openai-docs": ["load", "mention"],
+        })
+
     def test_ambiguous_wrapper(self):
         self.add(
             "response_item",

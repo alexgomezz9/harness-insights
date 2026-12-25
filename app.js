@@ -539,6 +539,10 @@ function sessions(list = rows) {
 }
 
 let category="Skills", order="activity", evidence="all", query=""
+const skillGroups = new Set(["Skills", "Skills de plugins"]);
+const inCategory = (group, selected) =>
+  selected === "Todas" || group === selected ||
+  (selected === "Todas las skills" && skillGroups.has(group));
 function rankingData(){
  const items=new Map()
  function item(group,name){
@@ -581,7 +585,7 @@ function rankingData(){
 function leaders(){
  const all=rankingData()
  const panel=(name,title,unit,metric,filter=()=>true)=>{
-   const list=all.filter(x=>x.group===name&&filter(x)&&x[metric]).sort((a,b)=>b[metric]-a[metric]).slice(0,4)
+   const list=all.filter(x=>inCategory(x.group,name)&&filter(x)&&x[metric]).sort((a,b)=>b[metric]-a[metric]).slice(0,4)
    return `<a class="leader" href="#2" data-ranking="${name}" data-sort="${metric}">
    <h3>${title} ${icon("arrow-up-right")}</h3><small>${unit}</small>
    ${list.map(x=>`<div><span title="${esc(x.name)}">${esc(x.name)}</span><b>${num(x[metric])}</b><progress value="${x[metric]}" max="${list[0][metric]}"></progress></div>`).join("")||'<p>Sin evidencia en este período</p>'}</a>`
@@ -591,8 +595,8 @@ function leaders(){
  if(rtk)signals.push(rtk)
  const failures=Object.fromEntries(byActivityDay(rows).map(([d,list])=>[d,{tokens:sum(toolRows(list),t=>t.errors),cost:0}]))
  const peak=detectDailyAnomalies(failures,Object.keys(failures).sort(),{tokenFloor:5})[0]
- return `<div class="leaders">${panel("Skills","Skills ejecutadas","Hilos con ejecución identificada","used")}
- ${panel("Skills","Skills leídas","Hilos con lectura comprobada","loaded")}
+ return `<div class="leaders">${panel("Todas las skills","Skills ejecutadas","Hilos con ejecución identificada","used")}
+ ${panel("Todas las skills","Skills leídas","Hilos con lectura comprobada","loaded")}
  ${panel("Herramientas","Herramientas","Llamadas directas o con evidencia","used")}
  ${panel("Subagentes","Delegaciones","Tareas por rol","used")}</div>
  <div class="pinned">${signals.map(x=>`<a href="#2" data-ranking="${x.group}" data-find="${esc(x.name)}">${esc(x.name)} <b>${x.used}</b> con evidencia · ${x.refs} sin confirmar</a>`).join('')}</div>
@@ -601,9 +605,9 @@ function leaders(){
 function explorer(){
  const all=rankingData()
  const opts=(choices,val)=>Object.entries(choices).map(([k,v])=>`<option value="${k}" ${k===val?'selected':''}>${v}</option>`).join('')
- const groupNames=["Todas","Skills","Skills de plugins","Herramientas","MCP","Terminal","Subagentes","Hooks"]
+ const groupNames=["Todas","Todas las skills","Skills","Skills de plugins","Herramientas","MCP","Terminal","Subagentes","Hooks"]
  function list(){
-   const selected=all.filter(x=>(category==="Todas"||category===x.group)&&x.name.toLowerCase().includes(query.toLowerCase().trim())&&
+   const selected=all.filter(x=>inCategory(x.group,category)&&x.name.toLowerCase().includes(query.toLowerCase().trim())&&
    ({all:true,yes:x.used>0,no:!x.used,read:x.loaded>0,none:!x.used&&!x.loaded&&!x.refs,only:x.refs&&!x.activity})[evidence])
    const value=x=>order==="activity"?x.used:order==="sessions"?x.sessions.size:x[order]
    selected.sort((a,b)=>order==="name"?a.name.localeCompare(b.name):order==='low'?a.used-b.used:value(b)-value(a)||b.loaded-a.loaded||b.refs-a.refs)

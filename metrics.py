@@ -14,7 +14,7 @@ from vendor.audit import (
     usage,
     difference,
     recorded_commands,
-    known_shell_outcomes,
+    known_shell_results,
     decoded_wrapper_lines,
     text_parts,
 )
@@ -30,7 +30,7 @@ CHECK = re.compile(
     r"\b(pytest|unittest|vitest|jest|playwright test|npm(?:\.cmd)? (?:run )?test|pnpm test|go test|cargo test|make check|test_cases\.py|check\.py)\b",
     re.I,
 )
-SKILL = re.compile(r"[/\\]skills[/\\]([a-z0-9._-]+)[/\\](SKILL\.md|scripts[/\\])", re.I)
+SKILL = re.compile(r"[/\\]skills[/\\]+(?:\.system[/\\]+)?([a-z0-9._-]+)[/\\]+(SKILL\.md|scripts[/\\])", re.I)
 CODEX_SKILL_INSTRUCTIONS = re.compile(
     r"\s*<skill>\s*<name>(?P<name>[a-z0-9._-]{1,100})</name>\s*"
     r"<path>[^<>\r\n]+[/\\]SKILL\.md</path>(?P<body>.+?)</skill>\s*",
@@ -399,10 +399,15 @@ class Session:
         stat["results"] += 1
         stat["seconds"] += max(0, self.time - start)
         text = "\n".join(text_parts(value))
+        outputs = [text]
         codes = re.findall(r"Process exited with code (-?\d+)", text[:1000])
         if name in ("exec", "wait", "functions.exec", "functions.wait"):
             for item in decoded_wrapper_lines(text[:100000]):
-                codes.extend(known_shell_outcomes(item))
+                for result in known_shell_results(item):
+                    code = result["exit_code"]
+                    codes.append(code)
+                    if code == 0 and isinstance(result["output"], str):
+                        outputs.append(result["output"])
         if failed is None:
             if codes:
                 failed = any(int(c) != 0 for c in codes)
@@ -430,8 +435,9 @@ class Session:
                 or (state == "load" and "description:" in text and "name:" in text)
             ):
                 activity["skills"][skill].add(state)
-            elif state == "load" and re.search(
-                r"(?m)^name: " + re.escape(skill) + r"\s*$", text
+            elif state == "load" and any(
+                re.search(r"(?m)^name: " + re.escape(skill) + r"\s*$", output)
+                for output in outputs
             ):
                 activity["skills"][skill].add("load")
 

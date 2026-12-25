@@ -34,7 +34,7 @@ from quota import capture_claude, is_active, load_claude, widget_activity
 from trace_io import trace_lines
 
 ROOT = Path(__file__).resolve().parent
-INDEX_VERSION = "subagent-message-timeline-v1"
+INDEX_VERSION = "skill-read-evidence-v1"
 PORT = 18741
 LOOPBACK = "127.0.0.1"
 LOCK = threading.Lock()
