@@ -20,7 +20,38 @@ Abre [Agentes](http://127.0.0.1:18741/#5). Al entrar se prioriza el chat con act
 
 - Pulsa **Ampliar** para ocupar la ventana. Esc vuelve a la vista normal. El porcentaje encaja todo el mapa y la mira centra tu chat. Arrastra el fondo, usa los signos de zoom y pliega o despliega una rama con el número de tareas de su tarjeta.
 - La línea continua muestra la relación de origen. La línea discontinua une agentes que se han comunicado entre sí. Las cifras verdes abren mensajes y órdenes en ambas direcciones con su hora y estado. Una respuesta de la herramienta no acredita que el agente leyera el mensaje. Los destinos ambiguos figuran fuera del mapa. Un vínculo de origen no demuestra que otro agente estuviera bloqueado esperando un resultado.
-- **Leer extracto privado** solicita explícitamente hasta 1.600 caracteres de un mensaje entre agentes. El texto se recupera del archivo original bajo demanda. El filtro oculta líneas con algunos indicios de secretos, pero puede quedar texto sensible. Evita abrirlo si compartes pantalla. Al cerrarlo se vacía el texto y se reanuda el seguimiento si estabas en directo.
+- En **Mensajes**, pulsa **Leer encargo** o **Leer mensaje** cuando Codex haya guardado texto legible. También puedes abrir **Publicado en el chat** para consultar notas de delegación explícitas. El panel solicita un extracto local de hasta 4.000 caracteres y aplica el filtro de valores sensibles. Cierra el extracto para reanudar el seguimiento en directo.
+
+### Registrar delegaciones futuras
+
+Para registrar encargos, seguimientos y resultados en **Publicado en el chat**, puedes añadir una instrucción global en el [`AGENTS.md` de tu perfil de Codex](https://learn.chatgpt.com/docs/agent-configuration/agents-md). Pide a Codex que use estos encabezados en el primer renglón de mensajes de progreso independientes y coloque el cuerpo debajo.
+
+- `**Encargo para <tarea>**` antes de lanzar el subagente.
+- `**Seguimiento para <tarea>**` antes de enviar nuevas instrucciones.
+- `**Resultado de <tarea>**` al recibir una respuesta relevante.
+
+Sustituye `<tarea>` por el nombre corto exacto que usó Codex al delegar. Los extractos se recuperan al pulsar **Leer nota del chat**.
+
+Si ejecutas Harness desde una copia del código, puedes registrar texto adicional con el [hook oficial `PreToolUse` de Codex](https://learn.chatgpt.com/docs/hooks). Añade un grupo como este a `hooks.json` del perfil activo de Codex y ajusta las rutas absolutas y el ejecutable de Python.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(spawn_agent|Agent|followup_task|send_message)$",
+        "hooks": [{
+          "type": "command",
+          "command": "python3 -s -B /ruta/a/harness-insights/delegation_hook.py --output /ruta/al/perfil/harness-insights/agent-dispatches.jsonl",
+          "timeout": 3
+        }]
+      }
+    ]
+  }
+}
+```
+
+Revisa y marca como confiable esa definición en **Configuración → Hooks** o con `/hooks` en el CLI. El archivo de salida va dentro del perfil que Harness tiene configurado como fuente. El visor identifica los extractos del hook cuando coinciden con la sesión, la llamada y la herramienta. La cobertura depende de qué argumentos entrega legibles tu versión de Codex.
 - ▶ reproduce eventos. Las flechas avanzan de uno en uno. La barra selecciona un instante y **Volver al directo** recupera los datos actuales. El estado Reciente significa que se observó actividad en los últimos 120 segundos sin cierre posterior. Turno cerrado e Interrumpido provienen de eventos explícitos. El silencio no demuestra que el proceso haya terminado.
 - En Resumen, Sesiones y Agentes se consultan cambios de archivos cada 4 segundos mientras el panel está visible y libre de interacciones que requieren una pausa. El tiempo de lectura y la escritura de Codex añaden latencia. Las demás vistas se actualizan cada dos minutos si están visibles e inactivas. Con **Actualizar** se fuerza la consulta.
 
@@ -34,10 +65,10 @@ Las guías se identifican por nombre y los métodos por títulos de segundo nive
 
 En historiales migrados, los eventos pueden compartir la misma marca temporal. Se usan también los límites de turno registrados. Si aparece «Horas agrupadas», la cronología es aproximada y las duraciones individuales pueden quedar en cero. Los lanzamientos sintéticos que envuelven el historial del padre se contrastan con el primer turno con consumo propio cuando existe.
 
-1. En Resumen, elige el proyecto, intervalo de fechas de inicio, agente, modelo y tipo estimado de tarea. Limpiar recupera todo el historial. Pulsa un punto de la serie para aislar un día. Datos diarios abre la tabla. El gráfico conecta días con actividad y omite días vacíos.
+1. El Resumen abre en **Hoy**. En **Filtros**, elige **Ayer**, **Esta semana**, **Todo el historial** o un intervalo de fechas. La semana empieza el lunes. Los tokens y las señales se asignan al día en que ocurrieron, también en hilos abiertos antes. **Datos diarios** abre la tabla.
 2. En Qué revisar, abre una sesión por su identificador corto. Revisa las llamadas con fallos, el intervalo, las repeticiones y los pasos. La cronología usa metadatos. Para cotejar el contenido, vuelve al cliente original por fecha y proyecto.
 3. En Sesiones, revisa el resultado frente a los criterios del encargo. Usa Aceptada o Rechazada y un código breve sin datos privados. Pendiente se muestra como Sin evaluar. El campo de contribución expresa tu verificación de una skill concreta. Para eliminar una atribución elige Sin atribución y guarda.
-4. En Capacidades revisa por separado las skills, los plugins en caché, las herramientas directas y las referencias en bloques. Un cero significa falta de evidencia compatible en la selección. Los nombres parecidos son candidatos a inspección manual. No se altera el harness.
+4. En Capacidades, filtra por **Evidencia** para encontrar skills con lectura, con ejecución o sin señales en el período. También puedes buscar plugins en caché, herramientas directas y referencias en bloques.
 5. En Consumo, consulta los modelos y abre los hilos más caros en tokens. Los filtros de modelo acotan sus tokens, mientras las señales de actividad y el número de pasos corresponden al hilo completo. Exportar CSV guarda los agregados de las sesiones filtradas, sin la cronología.
 6. En Evaluación, elige un día de cambio del historial o escribe una fecha. Antes usa fechas anteriores y Desde el corte incluye esa fecha. La tabla de modelos excluye hilos mixtos para comparar actividad. La lista de cambios detectados recoge los componentes observados entre consultas.
 7. Actualizar relee los archivos modificados.  Al cerrar el navegador el servidor local puede seguir disponible. El lanzador reutiliza su puerto. Para cerrarlo, identifica con `Get-NetTCPConnection -LocalPort 18741 -State Listen` el PID y verifica en el Administrador de tareas que corresponde al server.py de este proyecto antes de finalizarlo.
@@ -46,7 +77,7 @@ En historiales migrados, los eventos pueden compartir la misma marca temporal. S
 
 - Una sesión es un hilo. Un hilo puede cubrir varios encargos. Autonomía aproximada usa principales con un solo mensaje sobre principales con mensajes humanos. Seguimientos cuenta mensajes posteriores al primero. La detección de correcciones es lingüística y puede confundir un cambio de alcance o una petición nueva. Un cierre es un evento del agente. Los secundarios se cuentan aparte y los guardianes automáticos se excluyen.
 - Se muestran llamadas directas por ID, referencias a herramientas en código y resultados con error reconocible. Los envoltorios pueden ejecutar varias operaciones. Las referencias dentro de código, incluidos RTK o MCP, pueden quedar sin ejecutar. Los resultados sin código reconocido quedan sin clasificar. Los tiempos miden ida y vuelta hasta el resultado, incluidos esperas y bloqueos. Una repetición concuerda en nombre y argumentos. Puede ser intencional. Un comando de pruebas detectado y su salida 0 son evidencia parcial. La finalización, la calidad de la prueba y la aceptación se juzgan por separado.
-- Las columnas de skills cuentan sesiones y pueden solaparse. Presencia actual se descubre por SKILL.md. Mención corresponde a una ruta de skill en una acción o una invocación por nombre del inventario con $. Lectura busca el resultado de una lectura o la cabecera devuelta. Uso exige una ejecución identificable de un script o de la herramienta Skill. Las guías de texto pueden aplicarse sin dejar esa señal. Aporte recoge aceptación y atribución manual. La mera coincidencia temporal carece de fuerza causal.
+- Las columnas de skills cuentan sesiones y pueden solaparse. Presencia actual se descubre por SKILL.md. Mención corresponde a una ruta de skill en una acción o una invocación por nombre del inventario con $. Lectura detecta las instrucciones seleccionadas por Codex, el resultado de una lectura del archivo o la cabecera devuelta. Uso exige una ejecución identificable de un script o de la herramienta Skill. Las guías de texto pueden aplicarse sin dejar esa señal. Aporte recoge aceptación y atribución manual. La mera coincidencia temporal carece de fuerza causal.
 - Los cambios de configuración se detectan comparando huellas de manifiestos, agentes, MCP, hooks y guías. El instante es el de observación. Los cambios intermedios entre lecturas y los cambios exclusivos del cuerpo de un script pueden pasar inadvertidos. El historial anterior al primer uso se basa en fechas de CHANGELOG. Los nuevos nombres de herramientas y modelos se descubren al aparecer. Los eventos desconocidos requieren ampliar el adaptador para extraer nuevas métricas.
 - Los totales de Codex prefieren token_usage_record por hilo y response_id. El contador alternativo descuenta acumulados consecutivos y usa el primer incremento disponible. Los huecos en sesiones parcialmente instrumentadas limitan la cobertura. Entradas incluyen caché. Salidas incluyen razonamiento. Claude suma entrada ordinaria, escritura y lectura de caché y salida, consolidando por mensaje. Un valor ausente de razonamiento o caché se trata como cero medible. El porcentaje de caché es lectura sobre entrada. No estima la cuota de una suscripción.
 - Los precios en vendor/pricing.json son una referencia estática del proyecto de origen. Se calcula un equivalente API para coincidencias exactas con tarifa y sin escrituras de caché. Revisa tarifa, fecha y contexto antes de interpretarlo. Sin tarifa indica falta de cobertura. El coste real del plan y las tarifas de modelos no registrados quedan pendientes.

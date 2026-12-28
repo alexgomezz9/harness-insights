@@ -1,9 +1,11 @@
 import json
 import unittest
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
+from metrics import key, subagent_reply_key
 from server import snapshot, excerpt
 
 
@@ -24,17 +26,95 @@ class TestMetrics(unittest.TestCase):
             content=[dict(text="SECRET_EXAMPLE")],
         )
 
-    def add(self, event, **payload):
+    def add(self, event, *, stamp="2026-01-01T10:00:00Z", **payload):
         with self.path.open("a") as out:
             out.write(
                 json.dumps(
-                    dict(timestamp="2026-01-01T10:00:00Z", type=event, payload=payload)
+                    dict(timestamp=stamp, type=event, payload=payload)
                 )
                 + "\n"
             )
 
     def get(self):
         return snapshot(self.root, self.db)
+
+    def test_subagent_replies_index_only_own_completed_final_answers(self):
+        def final_answer(text):
+            self.add("response_item", type="message", role="assistant", phase="final_answer",
+                     content=[dict(type="output_text", text=text)])
+
+        final_answer("PARENT_REPLY")
+        self.add("event_msg", type="task_complete")
+        self.path = self.path.with_name("rollout-replies.jsonl")
+        self.add("session_meta", id="child", parent_thread_id="one",
+                 source=dict(subagent={}), subagent_history_start_ordinal=5)
+        self.add("session_meta", id="one", source="cli")
+        self.add("event_msg", type="task_started", turn_id="inherited")
+        final_answer("INHERITED_REPLY")
+        self.add("event_msg", type="task_complete", turn_id="inherited")
+        self.add("event_msg", type="task_started", turn_id="first")
+        self.add("response_item", type="reasoning",
+                 content=[dict(type="reasoning_text", text="REASONING_FIXTURE")])
+        self.add("response_item", type="message", role="assistant", phase="commentary",
+                 content=[dict(type="output_text", text="PROGRESS_FIXTURE")])
+        final_answer("FIRST_REPLY\npassword=fake")
+        self.assertEqual(next(row for row in self.get()["rows"] if row["parent"])["subagentReplies"], [])
+        self.add("event_msg", type="task_complete", turn_id="first")
+        self.add("event_msg", type="task_started", turn_id="aborted")
+        final_answer("ABORTED_REPLY")
+        self.add("event_msg", type="turn_aborted", turn_id="aborted")
+        self.add("event_msg", type="task_started", turn_id="followup",
+                 stamp="2026-01-01T10:00:15Z")
+        self.add("response_item", type="message", role="assistant", phase="final_answer",
+                 stamp="2026-01-01T10:00:16Z", content=[dict(type="output_text", text="FOLLOWUP_REPLY")])
+        self.add("event_msg", type="task_complete", turn_id="followup",
+                 stamp="2026-01-01T10:00:17Z")
+
+        result = self.get()
+        child = next(row for row in result["rows"] if row["parent"])
+        parent = next(row for row in result["rows"] if not row["parent"])
+        self.assertEqual(parent["subagentReplies"], [])
+        self.assertEqual(child["publicNotes"], [])
+        self.assertEqual(len(child["subagentReplies"]), 2)
+        (first, initial), (second, followup) = child["subagentReplies"]
+        self.assertLess(first, second)
+        self.assertEqual(excerpt(child["id"], initial, self.root, self.db), "FIRST_REPLY\n[línea protegida]")
+        self.assertEqual(excerpt(child["id"], followup, self.root, self.db), "FOLLOWUP_REPLY")
+        for line in (3, 6, 7, 11):
+            with self.assertRaises(ValueError):
+                excerpt(child["id"], subagent_reply_key(key("child"), "2026-01-01T10:00:00Z", line),
+                        self.root, self.db)
+        with self.assertRaises(ValueError):
+            excerpt(parent["id"], initial, self.root, self.db)
+        self.assertNotIn("FIRST_REPLY", json.dumps(result))
+        self.assertNotIn(b"FOLLOWUP_REPLY", self.db.read_bytes())
+
+    def test_codex_native_skill_instructions_count_as_a_read(self):
+        skill = self.root / ".agents/skills/feature-workflow/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        instructions = "---\nname: feature-workflow\ndescription: Fixture.\n---\n\nReview the diff.\n"
+        skill.write_text(instructions, encoding="utf-8")
+        self.add(
+            "response_item", type="message", role="user",
+            content=[dict(text="Use $feature-workflow")],
+        )
+        self.add(
+            "response_item", type="message", role="user",
+            content=[dict(text=f"<skill>\n<name>feature-workflow</name>\n<path>{skill}</path>\n"
+                               f"{instructions}</skill>")],
+            internal_chat_message_metadata_passthrough=dict(
+                content_item_kinds=["skills.selected_skill_instructions"]
+            ),
+        )
+        self.add(
+            "response_item", type="message", role="user",
+            content=[dict(text="<skill>\n<name>pasted</name>\n"
+                               "<path>/demo/pasted/SKILL.md</path>\nSample text.\n</skill>")],
+            internal_chat_message_metadata_passthrough=dict(content_item_kinds=["user.text"]),
+        )
+        row = self.get()["rows"][0]
+        self.assertEqual(row["skills"], {"feature-workflow": ["explicit", "load", "mention"]})
+        self.assertEqual(row["counts"]["human"], 2)
 
     def test_migrated_agent_context_before_start(self):
         self.path = self.path.with_name("rollout-old.jsonl")
@@ -91,6 +171,79 @@ class TestMetrics(unittest.TestCase):
         self.path.unlink()
         self.assertNotEqual(second["revision"], self.get()["revision"])
 
+    def test_activity_is_counted_on_the_day_it_happened_in_an_existing_chat(self):
+        skill = self.root / ".agents/skills/feature-workflow/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("---\nname: feature-workflow\ndescription: Fixture.\n---\n")
+        # Fix the clock relative to the server's local day.
+        self.path.write_text("")
+        day_one = datetime(2026, 1, 1, 23, 55).astimezone().isoformat()
+        day_two = datetime(2026, 1, 2, 0, 5).astimezone().isoformat()
+        self.add("session_meta", stamp=day_one, id="one", source="cli")
+        for day in (day_one, day_two):
+            self.add("response_item", stamp=day, type="message", role="user",
+                     content=[dict(text="Use $feature-workflow")])
+        self.add("token_usage_record", stamp=day_one, response_id="first",
+                 model="model-one", usage=dict(input_tokens=6, output_tokens=2))
+        initial = self.get()
+        self.add("token_usage_record", stamp=day_two, response_id="first",
+                 model="model-one", usage=dict(input_tokens=6, output_tokens=2))
+        self.add("token_usage_record", stamp=day_two, response_id="second",
+                 model="model-two", usage=dict(input_tokens=30, output_tokens=5))
+        self.add("response_item", stamp=day_two, type="message", role="user",
+                 content=[dict(text="<skill>\n<name>feature-workflow</name>\n"
+                               "<path>/demo/feature-workflow/SKILL.md</path>\n"
+                               "Review the diff.\n</skill>")],
+                 internal_chat_message_metadata_passthrough=dict(
+                     content_item_kinds=["skills.selected_skill_instructions"]
+                 ))
+        self.add("response_item", stamp=day_two, type="function_call",
+                 name="fixture_tool", call_id="seen", arguments="{}")
+        updated = self.get()
+        r = updated["rows"][0]
+        self.assertNotEqual(initial["revision"], updated["revision"])
+        self.assertEqual(r["day"], "2026-01-01")
+        self.assertEqual(r["totals"][4], 43)
+        first, second = r["daily"].values()
+        self.assertEqual((first["totals"][4], second["totals"][4]), (8, 35))
+        self.assertEqual(list(second["models"]), ["model-two"])
+        self.assertEqual(first["skills"]["feature-workflow"], ["explicit", "mention"])
+        self.assertEqual(second["skills"]["feature-workflow"], ["explicit", "load", "mention"])
+        self.assertEqual(first["tools"], {})
+        self.assertEqual(second["tools"], {"fixture_tool": {"calls": 1}})
+        self.assertEqual(second["followups"], 1)
+
+    def test_mirrored_human_message_across_midnight_is_counted_once(self):
+        self.path.write_text("")
+        before = datetime(2026, 1, 1, 23, 59, 59).astimezone().isoformat()
+        after = datetime(2026, 1, 2, 0, 0, 1).astimezone().isoformat()
+        self.add("session_meta", stamp=before, id="one", source="cli")
+        self.add("response_item", stamp=before, type="message", role="user",
+                 content=[dict(text="Review the example.")])
+        self.add("event_msg", stamp=after, type="user_message", message="Review the example.")
+
+        row = self.get()["rows"][0]
+        self.assertEqual(row["counts"]["human"], 1)
+        first, second = row["daily"].values()
+        self.assertEqual((first["counts"]["human"], second["counts"]["human"]), (1, 0))
+        self.assertEqual((first["followups"], second["followups"]), (0, 0))
+
+    def test_daily_counts_keep_the_more_complete_legacy_message_stream(self):
+        self.path.write_text("")
+        before = datetime(2026, 1, 1, 23, 55).astimezone().isoformat()
+        after = datetime(2026, 1, 2, 0, 5).astimezone().isoformat()
+        self.add("session_meta", stamp=before, id="one", source="cli")
+        self.add("event_msg", stamp=before, type="user_message", message="Start the example.")
+        self.add("event_msg", stamp=after, type="user_message", message="Continue the example.")
+        self.add("response_item", stamp=after, type="message", role="user",
+                 content=[dict(text="Continue the example.")])
+
+        row = self.get()["rows"][0]
+        self.assertEqual(row["counts"]["human"], 2)
+        first, second = row["daily"].values()
+        self.assertEqual((first["counts"]["human"], second["counts"]["human"]), (1, 1))
+        self.assertEqual((first["followups"], second["followups"]), (0, 1))
+
     def test_excerpt_only_for_indexed_message(self):
         self.add("response_item", type="function_call", call_id="to1", name="send_message",
                  arguments=json.dumps(dict(target="child", message="PRIVATE_TEST\npassword=fake")))
@@ -102,6 +255,66 @@ class TestMetrics(unittest.TestCase):
         for invalid in ("0"*16, "../other"):
             with self.assertRaises(ValueError):
                 excerpt(row["id"], invalid, self.root, self.db)
+
+    def test_initial_assignment_readable_with_inline_redaction(self):
+        prompt = "Review report 12345678 in https://example.test/a and reply."
+        self.add("response_item", type="custom_tool_call", name="spawn_agent", call_id="s",
+                 input=json.dumps(dict(task_name="review", message=prompt)))
+        self.add("response_item", type="custom_tool_call_output", call_id="s", output="")
+        row = self.get()["rows"][0]
+        message = row["messages"][0]
+        self.assertEqual(message[1], "spawn_agent")
+        self.assertEqual(message[4], "returned")
+        self.assertNotIn(prompt.encode(), self.db.read_bytes())
+        self.assertEqual(
+            excerpt(row["id"], message[6], self.root, self.db),
+            "Review report [dato protegido] in [dato protegido] and reply.",
+        )
+
+    def test_opaque_message_records_the_exchange_without_a_preview(self):
+        body = "Ab0_" * 40
+        self.add("response_item", type="function_call", name="send_message", call_id="s",
+                 arguments=json.dumps(dict(target="review", message=body)))
+        row = self.get()["rows"][0]
+        message = row["messages"][0]
+        self.assertEqual(message[7], "opaque")
+        self.assertNotIn(body.encode(), self.db.read_bytes())
+        with self.assertRaises(ValueError):
+            excerpt(row["id"], message[6], self.root, self.db)
+
+    def test_only_explicit_public_commentary_has_an_indexed_note(self):
+        examples = [
+            ("Encargo", "para", "Check the sample.\npassword=fixture", "Check the sample.\n[línea protegida]"),
+            ("Seguimiento", "para", "Confirm the total.", "Confirm the total."),
+            ("Resultado", "de", "The fixture passed.", "The fixture passed."),
+        ]
+        for stage, preposition, body, _ in examples:
+            self.add("response_item", type="message", role="assistant", phase="commentary",
+                     content=[dict(type="output_text", text=f"**{stage} {preposition} review**  \n{body}")])
+        rejected = "**Encargo para review**\nUnindexed example."
+        for item, role, phase, part, text in [
+            ("message", "assistant", "final_answer", "output_text", rejected),
+            ("message", "assistant", None, "output_text", rejected),
+            ("message", "user", "commentary", "output_text", rejected),
+            ("message", "assistant", "commentary", "input_text", rejected),
+            ("reasoning", "assistant", "commentary", "output_text", rejected),
+            ("message", "assistant", "commentary", "output_text", "A different first line.\n" + rejected),
+        ]:
+            self.add("response_item", type=item, role=role, phase=phase, content=[dict(type=part, text=text)])
+        row = self.get()["rows"][0]
+        self.assertEqual(row["messages"], [])
+        self.assertEqual([(n[1], n[2]) for n in row["publicNotes"]],
+                         [(stage, "review") for stage, *_ in examples])
+        ids = [note[3] for note in row["publicNotes"]]
+        self.assertEqual(len(set(ids)), len(examples))
+        store = self.db.read_bytes()
+        for (_, _, body, expected), note_id in zip(examples, ids):
+            self.assertNotIn(body.splitlines()[0], json.dumps(row))
+            self.assertNotIn(body.splitlines()[0].encode(), store)
+            self.assertEqual(excerpt(row["id"], note_id, self.root, self.db), expected)
+        self.assertNotIn(b"Unindexed example.", store)
+        with self.assertRaises(ValueError):
+            excerpt("0" * 16, ids[0], self.root, self.db)
 
     def test_graph_uses_own_events_and_hides_message_bodies(self):
         self.add("response_item", type="function_call", name="spawn_agent", call_id="s",
@@ -307,6 +520,45 @@ class TestMetrics(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             snapshot(self.root, self.db, dict(review, case="../blocked"))
+
+    def test_reads_system_skills_from_escaped_windows_commands(self):
+        root = r"C:\profile\.codex\skills"
+        for call, command, status, output in (
+            ("system", rf"Get-Content '{root}\.system\openai-docs\SKILL.md' -Raw", 0,
+             "---\nname: openai-docs\ndescription: Docs\n---\nUse the guide."),
+            ("missing", rf"Get-Content '{root}\debugging\SKILL.md' -Raw", 1, "Path not found"),
+            ("mention", rf"echo '{root}\code-review\SKILL.md'", 0, "A path only"),
+        ):
+            arguments = json.dumps(command)
+            self.add("response_item", type="custom_tool_call", name="exec", call_id=call,
+                     input=f"await tools.exec_command({{cmd:{arguments}}})")
+            self.add("response_item", type="custom_tool_call_output", call_id=call,
+                     output=json.dumps(dict(wall_time_seconds=1, output=output, exit_code=status)))
+
+        row = self.get()["rows"][0]
+        self.assertEqual(row["skills"], {
+            "debugging": ["mention"],
+            "openai-docs": ["load", "mention"],
+        })
+
+    def test_batch_confirms_only_skills_with_evidence_of_a_read(self):
+        source = (
+            'await Promise.allSettled(['
+            'tools.exec_command({cmd:"Get-Content /skills/.system/openai-docs/SKILL.md"}),'
+            'tools.exec_command({cmd:"Get-Content /skills/debugging/SKILL.md"})])'
+        )
+        self.add("response_item", type="custom_tool_call", name="exec", call_id="batch", input=source)
+        read = dict(wall_time_seconds=1, output="---\nname: openai-docs\ndescription: Docs\n---", exit_code=0)
+        missing = dict(wall_time_seconds=1, output="Path not found", exit_code=1)
+        output = "Script completed\nWall time: 1 seconds\nOutput:\n" + json.dumps([
+            dict(status="fulfilled", value=read),
+            dict(status="fulfilled", value=missing),
+        ])
+        self.add("response_item", type="custom_tool_call_output", call_id="batch", output=output)
+        self.assertEqual(self.get()["rows"][0]["skills"], {
+            "debugging": ["mention"],
+            "openai-docs": ["load", "mention"],
+        })
 
     def test_ambiguous_wrapper(self):
         self.add(
